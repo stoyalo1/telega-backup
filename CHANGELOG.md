@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M02-001
+
+- Define provider capabilities, streaming object sessions and typed transfer states and failures.
+- Publish immutable signed version 1 snapshots in a private local store and recover verified TARs without assembling ciphertext files.
+- Document provider discovery, independent catalog freshness and future transfer persistence.
+
 ## 0.0.1 — M01-005
 
 - Stream age ciphertext directly into signed version 1 snapshot parts and verify the staged bytes before publication.

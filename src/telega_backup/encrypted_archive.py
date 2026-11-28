@@ -37,7 +37,7 @@ from .manifests import (
     TransportArchive,
     TransportPart,
 )
-from .storage import DEFAULT_BUFFER_SIZE
+from .storage import DEFAULT_BUFFER_SIZE, StorageJob
 
 DEFAULT_COMPRESSION_LEVEL = 3
 DEFAULT_COMPRESSION_THREADS = 2
@@ -188,8 +188,6 @@ def decrypt_test_archive(
     cancelled: Callable[[], bool] | None = None,
 ) -> ArchiveIntegrity:
     """Verify decryption and decompression on a trusted recovery machine."""
-    age = _tool("age")
-    zstd = _tool("zstd")
     output_path = Path(output)
     try:
         with (
@@ -200,22 +198,7 @@ def decrypt_test_archive(
             ExitStack() as children,
         ):
             pipeline = _Pipeline(children, cancelled)
-            key_fd = identity.fileno()
-            decryption = pipeline.start(
-                "age decryption",
-                [age, "--decrypt", "--identity", str(_fd_path(key_fd)), "--", "-"],
-                stdin=ciphertext,
-                stdout=subprocess.PIPE,
-                pass_fds=(key_fd,),
-            )
-            compressed = cast(BinaryIO, decryption.stdout)
-            pipeline.start(
-                "Zstandard decompression",
-                [zstd, "-q", "--decompress", "--stdout", "-"],
-                stdin=compressed,
-                stdout=staging,
-            )
-            compressed.close()
+            _start_recovery(pipeline, identity.fileno(), ciphertext, staging)
             pipeline.wait()
             integrity = _file_integrity(staging, cancelled)
     except (OSError, ValueError) as error:
@@ -224,6 +207,94 @@ def decrypt_test_archive(
             f"Unable to publish the recovered TAR. {detail or ''}".rstrip()
         ) from None
     return integrity
+
+
+def _start_recovery(
+    pipeline: "_Pipeline",
+    key_fd: int,
+    ciphertext: int | BinaryIO,
+    output: int | BinaryIO,
+) -> tuple[subprocess.Popen[bytes], subprocess.Popen[bytes]]:
+    age = pipeline.start(
+        "age decryption",
+        [_tool("age"), "--decrypt", "--identity", str(_fd_path(key_fd)), "--", "-"],
+        stdin=ciphertext,
+        stdout=subprocess.PIPE,
+        pass_fds=(key_fd,),
+    )
+    with cast(BinaryIO, age.stdout) as compressed:
+        zstd = pipeline.start(
+            "Zstandard decompression",
+            [_tool("zstd"), "-q", "--decompress", "--stdout", "-"],
+            stdin=compressed,
+            stdout=output,
+        )
+    return age, zstd
+
+
+def _recover_stream(
+    ciphertext: Iterator[bytes],
+    target: BinaryIO,
+    identity_file: str | os.PathLike[str],
+    expected: ArchiveIntegrity,
+    job: StorageJob,
+    cancelled: Callable[[], bool] | None,
+) -> None:
+    """Decode provider chunks into private staging without an assembled ciphertext file."""
+    with (
+        _input_file(identity_file, "recovery identity") as key,
+        ExitStack() as children,
+    ):
+        pipeline = _Pipeline(children, cancelled)
+        age, zstd = _start_recovery(
+            pipeline, key.fileno(), subprocess.PIPE, subprocess.PIPE
+        )
+        intake = cast(BinaryIO, age.stdin)
+        outlet = cast(BinaryIO, zstd.stdout)
+        size = 0
+        digest = hashlib.sha256()
+        pending = memoryview(b"")
+        with selectors.DefaultSelector() as pipes:
+            pipes.register(intake, selectors.EVENT_WRITE)
+            pipes.register(outlet, selectors.EVENT_READ)
+            os.set_blocking(intake.fileno(), False)
+            while pipes.get_map():
+                pipeline.check()
+                for ready, events in pipes.select(_CANCELLATION_INTERVAL):
+                    if events & selectors.EVENT_READ:
+                        data = os.read(ready.fd, job.policy.buffer_size)
+                        if not data:
+                            pipes.unregister(outlet)
+                            continue
+                        size += len(data)
+                        if size > expected.size_bytes:
+                            raise ArchiveError(
+                                "The recovered TAR exceeds its protected size."
+                            )
+                        job.write(target, data)
+                        digest.update(data)
+                    else:
+                        if not pending:
+                            chunk = next(ciphertext, None)
+                            if chunk is None:
+                                pipes.unregister(intake)
+                                intake.close()
+                                continue
+                            pending = memoryview(chunk)
+                        try:
+                            pending = pending[os.write(ready.fd, pending) :]
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:
+                            pipeline.check()
+                            raise ArchiveError(
+                                "The decryption pipe closed before ciphertext completed."
+                            ) from None
+        pipeline.wait()
+        if size != expected.size_bytes or digest.hexdigest() != expected.sha256:
+            raise ArchiveError(
+                "The recovered TAR differs from its protected size or SHA-256."
+            )
 
 
 @contextmanager

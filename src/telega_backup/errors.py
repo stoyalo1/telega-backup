@@ -7,3 +7,11 @@ class ArchiveError(RuntimeError):
 
 class PublicationUncertain(ArchiveError):
     """The output is visible and preserved, but synchronization failed."""
+
+
+class OutputExists(ArchiveError):
+    """Atomic no-overwrite publication found an existing output."""
+
+
+class StorageLimitExceeded(ArchiveError):
+    """Space, quota or an application storage limit prevented the operation."""

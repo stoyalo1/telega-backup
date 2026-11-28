@@ -42,6 +42,8 @@ Run `uv run --locked pytest tests/integration/test_streaming_snapshot.py` for ch
 
 Compare storage and memory using actually allocated synthetic data and identical source, part size and compression settings. Record sampling methodology, peak bytes and elapsed time. Record filesystem fault injection, actual forced termination and any power-loss testing separately.
 
+Run `uv run --locked pytest tests/integration/test_storage_provider.py` for changes to provider transfers. Tests use disposable snapshots and check stored-byte verification, bounded downloads, full and selective recovery after original state loss, corrupted or substituted objects, cancellation, storage limits and publication uncertainty. Run the affected archive and staging regression suites when their shared code changes.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

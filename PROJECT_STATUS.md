@@ -64,7 +64,13 @@ The project owner on GitHub is `Stoyalo1`.
 - The final archive engine milestone adds direct-to-parts capture, managed staging for capture, export, import and reassembly, registered-secret exclusion and explicit publication durability results.
 - The Linux AMD64 benchmark measured approximately half the peak staging bytes for a fully allocated 1 GiB synthetic fixture. Independent recovery continues to use the signed version 1 format. [Backup format](docs/backup-format.md) [Threat model](docs/threat-model.md)
 - The non-root AMD64 image passed signed capture, portable export and import, reassembly and independent recovery. ARM64 and physical power-loss verification remain open.
-- Awaiting project manager review. Hosted CI verification follows publication.
+- Published. Hosted CI passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46111074627)
+
+## M02-001
+
+- The local provider streams and verifies signed version 1 objects, publishes snapshots without overwriting, and discovers and recovers them after loss of local application state. [Storage providers](docs/storage-providers.md)
+- The local suite passed 225 tests on Python 3.12.16. The non-root AMD64 image passed independent discovery, verified object download, and full and selective recovery in a fresh process.
+- Remote catalog discovery, independent checkpoints and persistent transfer receipts are documented for future implementation. Awaiting project manager review.
 
 ## Remaining verification tasks
 

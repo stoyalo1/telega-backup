@@ -36,6 +36,8 @@ The portable directory layout is organized as follows.
 
 `snapshot.json.age` is the UTF-8 protected snapshot manifest encrypted directly with age. It contains source metadata and each archive's TAR integrity. The producer encrypts this record after preparing the parts. It then writes the external transport index with the encrypted manifest's SHA-256 and size and signs the finalized index verbatim. This construction avoids circular metadata dependencies. Components retain independent encrypted TARs. Storage providers map these logical objects to their own storage.
 
+The local reference provider stores this layout directly. It preserves the exact encrypted parts and original signed metadata, so the same directory can be recovered with standard Linux tools and separately held trust keys. [Storage providers](storage-providers.md)
+
 `telega_backup.snapshot_capture.capture_snapshot` takes a draft `SnapshotManifest` and captures one archive per selected component. It streams ciphertext directly into the version 1 parts. The legacy `publish_snapshot` accepts a completed manifest and prebuilt encrypted archives. `split_archive` remains available for an existing standalone ciphertext file. `verify_snapshot` verifies the complete envelope using explicitly trusted public signing keys and a recovery identity. `reassemble_archive` verifies and publishes selected ciphertext in signed part order.
 
 A snapshot is complete when it declares `completed`, includes an archive for every required component, and the signed index, encrypted manifest and all required ciphertext parts agree. The verifier checks exact membership and the full archive digests. Selected archive recovery checks the signed metadata and the requested archive. Full snapshot verification checks every required archive and the decrypted membership.
@@ -80,6 +82,8 @@ tar --extract --file "$portable_tar" --directory "$private_unpack" \
 `telega_backup.snapshot.recover_test_snapshot` uses a signed multipart directory, trusted Minisign public keys, a recovery identity file and a new private output path. Supply `expected_identity` from separately trusted records to block a snapshot substitution or replay of a different recovery point. Omit `component_ids` to recover every required component. Provide selected IDs to recover an independent subset. Include dependencies and consistency group members when preparing an application recovery.
 
 The function publishes a new directory of `<component-id>/<archive-id>.tar` files only after every requested TAR matches its authenticated protected metadata. Review each TAR's paths and links before extracting with GNU TAR into an empty disposable directory as an unprivileged user. Database dump fixtures are recovered as files. The restored files can be inspected on a machine that has no original application state or running database.
+
+`LocalStorageProvider.recover_snapshot` provides the same disposable TAR output from provider storage and streams ciphertext parts directly into age. Recovery still needs space for the staged TARs and any separately extracted files. [Provider recovery](storage-providers.md#local-filesystem-provider)
 
 ## Experimental encrypted TAR payload
 

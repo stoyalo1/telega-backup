@@ -10,11 +10,17 @@ import stat
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
-from .errors import ArchiveError, PublicationUncertain
+from .errors import (
+    ArchiveError,
+    OutputExists,
+    PublicationUncertain,
+    StorageLimitExceeded,
+)
 
 DEFAULT_BUFFER_SIZE = 1024 * 1024
 DEFAULT_MINIMUM_FREE = 5 * 1024**3
@@ -24,6 +30,11 @@ _JOB = ".job"
 _PAYLOAD = "payload"
 _METADATA = {"snapshot.json.age", "transport.json", "transport.json.minisig"}
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+class StagingLayout(StrEnum):
+    SNAPSHOT = "snapshot"
+    RECOVERY = "recovery"
 
 
 @dataclass(frozen=True)
@@ -82,7 +93,7 @@ def check_space(fd: int, incoming: int = 0, *, minimum: int | None = None) -> No
     unit = space.f_frsize or space.f_bsize
     allocation = (incoming + unit - 1) // unit * unit
     if available - reserve < allocation:
-        raise ArchiveError(
+        raise StorageLimitExceeded(
             f"Insufficient space above the configured reserve (available {available}, reserve {reserve}, requested {incoming} bytes)."
         )
 
@@ -99,6 +110,7 @@ class StorageManager:
         output: str | os.PathLike[str],
         *,
         check_location: Callable[[int, int, int | None], None] | None = None,
+        layout: StagingLayout = StagingLayout.SNAPSHOT,
     ) -> Iterator[StorageJob]:
         destination = Path(output)
         try:
@@ -128,13 +140,17 @@ class StorageManager:
                         self._inspect(root, diagnose=False).active_jobs
                         >= self.policy.maximum_jobs
                     ):
-                        raise ArchiveError("The staging job limit has been reached.")
+                        raise StorageLimitExceeded(
+                            "The staging job limit has been reached."
+                        )
                     name = f"job-{uuid4()}"
-                    with _initialize_directory(root, name, _JOB) as initial:
+                    with _initialize_directory(root, name, _JOB, layout) as initial:
                         fcntl.flock(initial, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         job_fd = os.dup(initial)
                         opened.callback(os.close, job_fd)
-                job = StorageJob(self.policy, root, job_fd, parent, destination, name)
+                job = StorageJob(
+                    self.policy, root, job_fd, parent, destination, name, layout
+                )
                 failure = None
                 try:
                     job.preflight()
@@ -154,7 +170,12 @@ class StorageManager:
                         )
         except OSError as error:
             detail = error.strerror or "Filesystem failure"
-            raise ArchiveError(f"Staging operation failed. {detail}.") from None
+            failure_type = (
+                StorageLimitExceeded
+                if error.errno in (errno.ENOSPC, errno.EDQUOT)
+                else ArchiveError
+            )
+            raise failure_type(f"Staging operation failed. {detail}.") from None
 
     def inspect(
         self, destination_parent: Path, *, cleanup: bool = False
@@ -215,7 +236,7 @@ class StorageManager:
             if name == _OWNER:
                 continue
             try:
-                with _owned_job(root, name) as job:
+                with _owned_job(root, name) as (job, layout):
                     try:
                         fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
@@ -231,7 +252,7 @@ class StorageManager:
                             report.removed_jobs += 1
                     elif diagnose:
                         try:
-                            _walk(job, _mount_id(root), 0)
+                            _walk(job, _mount_id(root), 0, layout)
                         except (OSError, ArchiveError):
                             report.refused_jobs += 1
             except (OSError, ArchiveError):
@@ -248,12 +269,14 @@ class StorageJob:
         parent: int,
         output: Path,
         name: str,
+        layout: StagingLayout,
     ) -> None:
         self.policy = policy
         self._root = root
         self._directory = directory
         self._parent = parent
         self._output = output
+        self._layout = layout
         self.path = _fd_path(directory) / _PAYLOAD
         self.staging_name = name
         self.staging_fd = root
@@ -276,7 +299,7 @@ class StorageJob:
                 if name != _OWNER
             )
             if used + incoming > limit:
-                raise ArchiveError(
+                raise StorageLimitExceeded(
                     f"The maximum staging usage would be exceeded (managed {used}, limit {limit}, requested {incoming} bytes)."
                 )
 
@@ -295,7 +318,7 @@ class StorageJob:
 
     def publish(self, check_ready: Callable[[], None] | None = None) -> None:
         """Install an already synchronized payload and require parent synchronization."""
-        _walk(self._directory, _mount_id(self._root), 0)
+        _walk(self._directory, _mount_id(self._root), 0, self._layout)
         os.fsync(self._directory)
         with _lock(self._root):
             self._check(0)
@@ -339,13 +362,13 @@ def rename_noreplace(source: int, old: str, destination: int, new: str) -> None:
     if rename(source, os.fsencode(old), destination, os.fsencode(new), 1) != 0:
         status = ctypes.get_errno()
         if status == errno.EEXIST:
-            raise ArchiveError("The archive output already exists.")
+            raise OutputExists("The archive output already exists.")
         raise OSError(status, os.strerror(status))
 
 
 def _write_all(stream: BinaryIO, data: bytes | memoryview) -> None:
     if stream.write(data) != len(data):
-        raise ArchiveError(
+        raise StorageLimitExceeded(
             "The staging write was incomplete. Check available storage and quotas."
         )
 
@@ -378,12 +401,16 @@ def _directory(name: str | Path, parent: int | None = None) -> Iterator[int]:
 
 
 @contextmanager
-def _initialize_directory(parent: int, name: str, marker: str) -> Iterator[int]:
+def _initialize_directory(
+    parent: int, name: str, marker: str, layout: StagingLayout = StagingLayout.SNAPSHOT
+) -> Iterator[int]:
     os.mkdir(name, 0o700, dir_fd=parent)
     with _directory(name, parent) as fd:
         try:
             os.fchmod(fd, 0o700)
-            _store_marker(fd, marker, _marker(fd if marker == _OWNER else parent, fd))
+            _store_marker(
+                fd, marker, _marker(fd if marker == _OWNER else parent, fd, layout)
+            )
             os.fsync(parent)
             yield fd
         except BaseException as error:
@@ -420,7 +447,7 @@ def _expect_new(fd: int, name: str) -> None:
         os.stat(name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return
-    raise ArchiveError("The archive output already exists.")
+    raise OutputExists("The archive output already exists.")
 
 
 def _mount_id(fd: int) -> int:
@@ -431,9 +458,14 @@ def _mount_id(fd: int) -> int:
     raise ArchiveError("The staging mount could not be identified.")
 
 
-def _marker(root: int, entry: int) -> bytes:
+def _marker(
+    root: int, entry: int, layout: StagingLayout = StagingLayout.SNAPSHOT
+) -> bytes:
     parent, job = os.fstat(root), os.fstat(entry)
-    return f"telega-backup staging v1\n{parent.st_dev}:{parent.st_ino}:{job.st_dev}:{job.st_ino}\n".encode()
+    marker = f"telega-backup staging v1\n{parent.st_dev}:{parent.st_ino}:{job.st_dev}:{job.st_ino}\n"
+    if layout is StagingLayout.RECOVERY:
+        marker += "recovery\n"
+    return marker.encode()
 
 
 def _store_marker(fd: int, name: str, marker: bytes) -> None:
@@ -473,20 +505,35 @@ def _is_id(value: str) -> bool:
 
 
 @contextmanager
-def _owned_job(root: int, name: str) -> Iterator[int]:
+def _owned_job(root: int, name: str) -> Iterator[tuple[int, StagingLayout]]:
     if not name.startswith("job-") or not _is_id(name[4:]):
         raise ArchiveError("Unknown staging entry.")
     with _directory(name, root) as job:
-        if (
-            not _private_directory(job)
-            or _mount_id(root) != _mount_id(job)
-            or not _has_marker(job, _JOB, _marker(root, job))
-        ):
+        if not _private_directory(job) or _mount_id(root) != _mount_id(job):
             raise ArchiveError("Unknown staging job.")
-        yield job
+        yield job, _job_layout(root, job)
 
 
-def _valid_child(name: str, directory: bool, depth: int) -> bool:
+def _job_layout(root: int, job: int) -> StagingLayout:
+    for layout in StagingLayout:
+        if _has_marker(job, _JOB, _marker(root, job, layout)):
+            return layout
+    raise ArchiveError("The staging job ownership marker changed or is unknown.")
+
+
+def _valid_child(name: str, directory: bool, depth: int, layout: StagingLayout) -> bool:
+    if layout is StagingLayout.RECOVERY:
+        match depth:
+            case 0:
+                return (directory and name == _PAYLOAD) or (
+                    not directory and name == _JOB
+                )
+            case 1:
+                return directory and _is_id(name)
+            case 2:
+                return not directory and name.endswith(".tar") and _is_id(name[:-4])
+            case _:
+                return False
     match depth:
         case 0:
             return name == _PAYLOAD or (name == _JOB and not directory)
@@ -500,13 +547,15 @@ def _valid_child(name: str, directory: bool, depth: int) -> bool:
             return False
 
 
-def _walk(fd: int, mount: int, depth: int, *, delete: bool = False) -> int:
+def _walk(
+    fd: int, mount: int, depth: int, layout: StagingLayout, *, delete: bool = False
+) -> int:
     """Inspect only the known job layout and never follow a link or mount."""
     used = 0
     for name in os.listdir(fd):
         with _node(fd, name, mount) as (node, state):
             is_dir = stat.S_ISDIR(state.st_mode)
-            if not _valid_child(name, is_dir, depth):
+            if not _valid_child(name, is_dir, depth, layout):
                 raise ArchiveError("The staging job contains an unknown artifact.")
             used += _allocated(state)
             if is_dir:
@@ -518,7 +567,7 @@ def _walk(fd: int, mount: int, depth: int, *, delete: bool = False) -> int:
                         raise ArchiveError(
                             "A staging directory was replaced or crossed a mount."
                         )
-                    used += _walk(child, mount, depth + 1, delete=delete)
+                    used += _walk(child, mount, depth + 1, layout, delete=delete)
             if delete:
                 if not os.path.samestat(
                     os.stat(name, dir_fd=fd, follow_symlinks=False), os.fstat(node)
@@ -558,22 +607,21 @@ def _delete_job(root: int, job: int, name: str) -> None:
         os.stat(name, dir_fd=root, follow_symlinks=False), os.fstat(job)
     ):
         raise ArchiveError("The staging job was substituted.")
-    if not _has_marker(job, _JOB, _marker(root, job)):
-        raise ArchiveError("The staging job ownership marker changed.")
+    layout = _job_layout(root, job)
     mount = _mount_id(root)
-    _walk(job, mount, 0)
-    _walk(job, mount, 0, delete=True)
+    _walk(job, mount, 0, layout)
+    _walk(job, mount, 0, layout, delete=True)
     os.rmdir(name, dir_fd=root)
 
 
 def _job_usage(root: int, name: str) -> int:
     with ExitStack() as opened:
         try:
-            job = opened.enter_context(_owned_job(root, name))
+            job, layout = opened.enter_context(_owned_job(root, name))
         except (OSError, ArchiveError):
             # Unrecognized entries are outside the managed job cap and still reduce f_bavail.
             return 0
-        return _allocated(os.fstat(job)) + _walk(job, _mount_id(root), 0)
+        return _allocated(os.fstat(job)) + _walk(job, _mount_id(root), 0, layout)
 
 
 def _allocated(state: os.stat_result) -> int:

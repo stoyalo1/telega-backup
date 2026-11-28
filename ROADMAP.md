@@ -42,4 +42,8 @@ Package signed snapshots in an optional TAR, verify imports and recover all or s
 
 ## M01-005 — Final archive engine milestone
 
-Stream encrypted data into version 1 parts, enforce staging and resource limits, recover abandoned staging jobs safely and synchronize signed snapshot publication. Record the final archive engine threat model and independent recovery evidence. The local implementation awaits project manager review.
+Stream encrypted data into version 1 parts, enforce staging and resource limits, recover abandoned staging jobs safely and synchronize signed snapshot publication. The published commit passed hosted CI.
+
+## M02-001 — Storage providers
+
+Define provider capabilities and transferable signed objects. Implement and verify a local reference store with independent recovery. Record the remote catalog and future job persistence design. [Storage providers](docs/storage-providers.md)

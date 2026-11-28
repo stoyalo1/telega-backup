@@ -26,6 +26,7 @@ telega-backup/
 - `telega_backup.archive_parts` streams ciphertext into opaque part files and verifies bytes in the order authenticated by the snapshot reader.
 - `telega_backup.snapshot` publishes and verifies signed local snapshots and prepares validated TAR payloads for disposable recovery. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
 - `telega_backup.portable_export` streams signed objects into an optional plain TAR and verifies a staged import using the original signature, signed IDs and checksums.
+- `telega_backup.storage_provider` defines opaque object references, transfer sessions and provider capabilities. `telega_backup.local_storage` publishes reference snapshots and `telega_backup.snapshot_transfer` transfers version 1 objects and prepares verified recovery payloads. [Provider design](storage-providers.md)
 
 ## Hybrid snapshots
 
@@ -40,6 +41,8 @@ The engine reads a live filesystem. Application coordination and database consis
 ## Managed staging and publication
 
 The storage manager creates a dedicated `.telega-staging` root in the configured base or destination parent. A job has a private UUID directory, a versioned ownership marker tied to the root and job inodes, and an exclusive OS lock held on an open directory descriptor. A registry lock coordinates admission and cleanup. Cleanup skips active locks and refuses unknown layouts, links, unrecognized owners and unexpected mount IDs. Inspection reports counts without paths or credentials. A process killed before creating a valid marker can leave an unrecognized entry for operator inspection. [Linux advisory locks](https://man7.org/linux/man-pages/man2/flock.2.html) [Mount IDs](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+
+Provider upload uses the existing snapshot staging layout. Provider recovery has a separate marker and layout for temporary verified TARs. It streams signed parts through the standard decryption and decompression pipeline. Recovery publishes the whole selected output atomically after integrity checks.
 
 Admission and writes use application-available blocks and configurable storage limits. Keep staging and publication on the same Linux mount and use a filesystem that supports directory synchronization and `renameat2` with no replacement. Files and relevant staging directories are synchronized before the rename. The destination parent and staging job directory are synchronized after it. A failure at that point raises `PublicationUncertain` and preserves the visible result. Check the expected identity and validate that result before deciding how to proceed. Application-level limits cannot reserve space against unrelated processes. [Available blocks](https://man7.org/linux/man-pages/man3/statvfs.3.html) [Filesystem synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html)
 

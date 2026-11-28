@@ -17,6 +17,7 @@
 - Use least privilege, owner-only staging and explicit secret exclusion. Protect active jobs, refuse unknown artifacts and filesystem boundaries during cleanup, and preserve original data and completed snapshots.
 - Verify ciphertext and authenticated metadata before publication. Synchronize data and directories, publish atomically without overwriting, and report uncertainty if post-publication synchronization fails.
 - Test capture and independent recovery with allocated synthetic data and exercise disk, process, publication and trust failures. Record filesystem, privilege and architecture limits.
+- Preserve exact signed snapshot objects across providers. Require independent verification of stored data before publication, and recover discovery from provider storage and separately held trust records.
 
 ## Deferred engineering requirements
 
