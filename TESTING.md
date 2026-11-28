@@ -12,6 +12,10 @@ Match checks to the risk and scope of the change.
 
 Delegate routine automated checks to CI. Reuse results for unchanged behavior and use existing development environments and validation scripts where practical. Use coverage to find meaningful gaps in behavior and failure-path tests. Coverage percentages serve as evidence for the scope tested.
 
+## Continuous integration
+
+CI runs pytest and installed CLI smoke checks with locked uv dependencies on Python 3.12 and 3.14. Ruff, mypy and Bandit run in the Python 3.12 job. A separate Gitleaks job scans Git history. See the [development guide](docs/development.md#continuous-integration) for finding and diagnosing runs.
+
 ## Foundation validation
 
 Use `bash scripts/validate-foundation.sh` for changes that affect the foundation's structure, metadata, CLI or safeguards. It checks required files and directories, licensing, version consistency, CLI entry points, ignore rules, secret patterns and whitespace in tracked and untracked project files. Private development archives remain outside the text scan. The [development guide](docs/development.md) lists the available checks.

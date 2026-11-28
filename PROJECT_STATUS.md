@@ -8,7 +8,6 @@ The project owner on GitHub is `Stoyalo1`.
 - Corrective implementation M00-001-FIX-001: complete and validated.
 - M00-001: recorded as conditionally accepted by the project manager. The initial local foundation commit is present.
 - M00 milestone: not complete; later M00 work remains outside this task.
-- M00-003: not started.
 
 ## M00-002
 
@@ -21,11 +20,16 @@ The project owner on GitHub is `Stoyalo1`.
 - Ruff and mypy Git hooks use the development tools resolved by `uv.lock`.
 - Development reports and specifications are stored locally under `docs/reports/M00/` and `docs/specifications/M00/`.
 
+## M00-003
+
+- Implemented CI and monthly Dependabot updates for uv and GitHub Actions. Awaiting review and publication.
+- The workflow covers Python 3.12 and 3.14 on Ubuntu, with a single run of each quality and security check. Hosted results are pending.
+
 ## Remaining verification tasks
 
 - Cold-cache dependency installation.
 - ARM64 compatibility testing.
-- GitHub Actions configuration and execution under M00-003.
+- First GitHub run of the updated workflow and first Dependabot checks after publication.
 
 ## Preliminary work only
 

@@ -108,6 +108,12 @@ uv run python -m telega_backup --version
 
 The expected foundation output is `Telega Backup foundation: ready`, and the expected version is `telega-backup 0.0.1`.
 
+## Continuous integration
+
+Open the [CI workflow runs](https://github.com/stoyalo1/telega-backup/actions/workflows/ci.yml) or the pull request's **Checks** tab. Select the failing job and open its first failed step. The test jobs show the Python version, and the secret scan reports findings with secret values redacted.
+
+For a test failure, reproduce the failed step with the same Python version. For example, use `uv sync --locked --python 3.14` and `uv run --locked --python 3.14 pytest` for the Python 3.14 job. For a lockfile error, run `uv lock --check` and compare `pyproject.toml` and `uv.lock` in the change. Dependabot checks uv and GitHub Actions dependencies monthly and limits open version-update pull requests.
+
 ## Clean environment
 
 Review the Git file list first. The following commands reproduce the environment from tracked and non-ignored files in a fresh temporary directory.

@@ -1,12 +1,17 @@
 # Telega Backup
 
+[![CI](https://github.com/stoyalo1/telega-backup/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/stoyalo1/telega-backup/actions/workflows/ci.yml)
+
 Telega Backup is a Python foundation for creating portable backups of Linux-hosted applications and their data.
+
+> [!WARNING]
+> Telega Backup is experimental software. Use it only with test data.
 
 The project owner on GitHub is `Stoyalo1`.
 
 ## Status
 
-The repository is at milestone **M00-002**, foundation version **0.0.1**. The project manager accepted the reproducible development environment for local use. Production features such as backup, restore and remote transfer remain deferred.
+The foundation is version **0.0.1**. M00-003 adds continuous integration, with GitHub runner verification pending. Production features such as backup, restore and remote transfer remain deferred.
 
 ## License
 

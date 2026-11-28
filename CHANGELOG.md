@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.1 — M00-003 (awaiting GitHub verification)
+
+- Configure GitHub Actions to test Python 3.12 and 3.14 with locked uv dependencies and verify the installed CLI on Ubuntu. Run Ruff, mypy, Bandit and Gitleaks once per workflow run.
+- Add monthly Dependabot updates for uv and GitHub Actions, a CI status badge, and workflow troubleshooting guidance.
+
 ## 0.0.1 — M00-001-FIX-001
 
 - Corrected project licensing to GPL-3.0-only.

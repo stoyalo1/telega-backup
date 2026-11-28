@@ -12,6 +12,6 @@ Correct license, version, governance, structure and validation discrepancies. Aw
 
 The project manager accepted the reproducible uv-managed development environment and its finalization report. The project owner approved the milestone commit and publication to GitHub.
 
-## M00-003 — Not started
+## M00-003 — Implemented, awaiting GitHub verification
 
-GitHub Actions configuration and workflow verification are assigned to M00-003.
+The CI workflow and Dependabot configuration await publication and hosted verification.
