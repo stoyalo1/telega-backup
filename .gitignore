@@ -6,10 +6,14 @@ __pycache__/
 build/
 dist/
 .venv/
+.venv.*
+.venv*/
 venv/
 .pytest_cache/
 .coverage
 htmlcov/
+.mypy_cache/
+.ruff_cache/
 
 # Environment and secrets
 .env
@@ -23,8 +27,12 @@ secrets/
 
 # Editors and operating systems
 .DS_Store
-.vscode/*.code-workspace
+.vscode/
 
-# Detailed local development reports; preserve historical files outside publication
+# Local development records
+/docs/reports/
+/docs/specifications/
+
+# Historical report locations
 /*-completion-report.md
 /docs/*-completion-report.md

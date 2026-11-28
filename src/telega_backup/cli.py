@@ -10,7 +10,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="telega-backup",
         description="Portable backup foundation for Linux-hosted applications and data",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     parser.add_argument(
         "--check",
         action="store_true",

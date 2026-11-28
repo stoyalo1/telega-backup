@@ -8,8 +8,14 @@
 - **DEC-006:** AMD64 and ARM64 are approved target architectures, but neither is claimed tested until executed in each environment.
 - **DEC-007:** The approved stack is Python, setuptools, unittest, Bash, GitHub Actions, Docker and Docker Compose. No global dependencies will be used.
 - **DEC-008:** Production backup functionality remains deferred beyond M00-001.
-- **DEC-009:** Public documentation must exclude real hostnames, usernames, private network details, credentials and personal information.
+- **DEC-009:** Keep private hostnames, private usernames, network details, credentials and personal information out of public documentation.
 - **DEC-010:** The default Git branch is renamed from `master` to `main`.
 - **DEC-011:** Create the initial local Git commit only after all pre-commit validation checks pass.
 - **DEC-012:** Use `uv` for Python dependency and virtual environment management in M00-002.
 - **DEC-013:** Introduce automated code quality and security pre-commit hooks in M00-002.
+- **DEC-014:** Python 3.12 is the standard development runtime for M00-002 and later foundation work.
+- **DEC-015:** uv manages project dependencies and virtual environments. Keep `uv.lock` under version control and use `uv sync --locked` to synchronize dependencies.
+- **DEC-016:** Automated pre-commit checks cover Ruff, mypy, whitespace and EOF formatting, YAML/TOML syntax, merge conflicts, large files and Gitleaks secret detection.
+- **DEC-017:** The approved public GitHub owner handle is `Stoyalo1`.
+- **DEC-018:** Keep local completion reports at `docs/reports/<MILESTONE>/<TASK-ID>-completion-report.md` and save task specifications at `docs/specifications/<MILESTONE>/<TASK-ID>.md`. Exclude both directories from public commits.
+- **DEC-019:** Run the Ruff and mypy Git hooks through `uv run --locked` so they share the development tool versions in `uv.lock` with manual checks.

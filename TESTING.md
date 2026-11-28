@@ -1,23 +1,39 @@
 # Testing
 
+## Risk-based testing
+
+Match checks to the risk and scope of the change.
+
+| Change | Checks |
+| --- | --- |
+| Minor changes | Run only relevant functional checks and review the affected files. |
+| Ordinary features | Run targeted unit and regression tests. |
+| Critical backup, encryption, integrity, security, retention or recovery changes | Run comprehensive tests and exercise failure paths with failure injection. |
+
+Delegate routine automated checks to CI. Reuse results for unchanged behavior and use existing development environments and validation scripts where practical. Use coverage to find meaningful gaps in behavior and failure-path tests. Coverage percentages serve as evidence for the scope tested.
+
 ## Foundation validation
 
-Run:
-
-```sh
-bash scripts/validate-foundation.sh
-python3 -m unittest discover -s tests/unit -v
-python3 -m unittest discover -s tests -v
-PYTHONPATH=src python3 -m telega_backup --check
-PYTHONPATH=src python3 -m telega_backup --version
-```
-
-Validation checks required documents and directories, GPL-3.0-only licensing, version consistency, CLI entry points, package metadata, representative ignore rules, secret-material patterns and whitespace including untracked text files.
+Use `bash scripts/validate-foundation.sh` for changes that affect the foundation's structure, metadata, CLI or safeguards. It checks required files and directories, licensing, version consistency, CLI entry points, ignore rules, secret patterns and whitespace in tracked and untracked project files. Private development archives remain outside the text scan. The [development guide](docs/development.md) lists the available checks.
 
 ## Negative fixtures
 
-Regression tests create temporary copies and demonstrate rejection of incorrect license and version values. Temporary files are removed after the test.
+Regression tests use synthetic fixtures for incorrect metadata, console failures, missing required files, disabled ignore rules, secret patterns and whitespace violations. The fixtures also verify that the validator skips local archives and clean up on exit. Use disposable fixtures for failure injection.
 
 ## Environment reporting
 
-Every test report must state the Python version used. Python 3.12 and architecture compatibility may only be claimed after execution in those environments.
+For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.
+
+## Development records
+
+Keep implementation prompts and completion reports concise. Summarize changes, tests, results, blockers, decisions and Git status. Include detailed command logs only when troubleshooting failures. Save specifications in `docs/specifications/<MILESTONE>/` and reports in `docs/reports/<MILESTONE>/`. Check the staged file list for intended additions and local-only records before publication.
+
+## M00-002 acceptance results
+
+On Linux AMD64, pytest collected and passed 11 tests with zero failures and zero skips on Python 3.12.16. Statement coverage for `telega_backup` was 100% across 18 statements with no uncovered lines. The Bash validator passed both unittest discovery runs with 8 and 11 tests. Pytest and the Bash validator also passed on Python 3.14.4 in an existing isolated environment.
+
+Ruff lint and format checks, mypy, Bandit, and all 10 pre-commit hooks passed. Gitleaks scanned committed history and intended working files, and the installed hook rejected a staged synthetic token in a disposable repository. All seven negative safeguard fixtures returned a nonzero exit code with the expected diagnostics.
+
+The project manager accepted M00-002 and its finalization report. Ruff and mypy hooks use `uv run --locked` to share tool versions with manual checks.
+
+The clean locked install reused a populated package cache on AMD64. Cold-cache dependency installation, ARM64 testing and GitHub Actions execution remain open.

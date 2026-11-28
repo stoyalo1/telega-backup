@@ -2,11 +2,11 @@
 
 Telega Backup is a Python foundation for creating portable backups of Linux-hosted applications and their data.
 
-Project owner: Stoyalo1
+The project owner on GitHub is `Stoyalo1`.
 
 ## Status
 
-The repository is at milestone **M00-001**, foundation version **0.0.1**. M00-001 corrective implementation is awaiting project manager acceptance. Backup, restore, database, Docker, compression, encryption, scheduling, and remote-transfer features are intentionally not implemented.
+The repository is at milestone **M00-002**, foundation version **0.0.1**. The project manager accepted the reproducible development environment for local use. Production features such as backup, restore and remote transfer remain deferred.
 
 ## License
 
@@ -16,28 +16,22 @@ Telega Backup is licensed under **GPL-3.0-only**. See `LICENSE` for the full GNU
 
 - Python 3.12 or newer
 - Git
-- Linux or another POSIX-like development environment
+- uv
+- Linux
 
-Python 3.14 is supported for development but is not a mandatory project dependency.
+See [TESTING.md](TESTING.md) for the Python versions and architectures tested.
 
 ## Local setup
 
-Run the CLI directly from the checkout with Python 3.12 or newer.
+Use uv for dependency and virtual-environment management. Install a user-local Python 3.12 with `uv python install 3.12` if needed.
 
 ```sh
-PYTHONPATH=src python3 -m telega_backup --check
-PYTHONPATH=src python3 -m telega_backup --version
+uv sync --locked
+uv run telega-backup --check
+uv run telega-backup --version
 ```
 
-To install the `telega-backup` command, use a Python installation with `venv` and `pip` support.
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e .
-telega-backup --check
-telega-backup --version
-```
+The complete developer workflow, dependency updates and validation sequence are documented in [`docs/development.md`](docs/development.md).
 
 ## Validation
 
@@ -51,7 +45,7 @@ Permanent implementation rules and reporting requirements are in `AGENTS.md`. Ap
 
 ## Public repository boundaries
 
-Do not add hostnames, usernames, private network details, infrastructure inventories, credentials, or personal information to public documentation or configuration files.
+Keep private hostnames, usernames, network details, infrastructure inventories, credentials and personal information out of public documentation and configuration files.
 
 ## Engineering requirements
 

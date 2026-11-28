@@ -7,21 +7,42 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import tomllib
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_VERSION = "0.0.1"
+LOCAL_RECORD_DIRECTORIES = ("docs/reports", "docs/specifications")
 REQUIRED_ROOT_FILES = (
-    "AGENTS.md", "README.md", "LICENSE", "PROJECT_STATUS.md", "REQUIREMENTS.md",
-    "ROADMAP.md", "DECISIONS.md", "TESTING.md", "SECURITY.md", "BUGS.md",
-    "CHANGELOG.md", ".gitignore", ".editorconfig",
+    "AGENTS.md",
+    "README.md",
+    "LICENSE",
+    "PROJECT_STATUS.md",
+    "REQUIREMENTS.md",
+    "ROADMAP.md",
+    "DECISIONS.md",
+    "TESTING.md",
+    "SECURITY.md",
+    "BUGS.md",
+    "CHANGELOG.md",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    ".pre-commit-config.yaml",
+    "docs/development.md",
+    ".gitignore",
+    ".editorconfig",
 )
 REQUIRED_DIRECTORIES = (
-    "src/telega_backup", "frontend", "config", "docs", "scripts",
-    "tests/unit", "tests/integration", "tests/recovery", ".github/workflows",
+    "src/telega_backup",
+    "frontend",
+    "config",
+    "docs",
+    "scripts",
+    "tests/unit",
+    "tests/integration",
+    "tests/recovery",
+    ".github/workflows",
 )
 
 
@@ -53,9 +74,13 @@ def validate_version(root: Path) -> list[str]:
         errors.append("pyproject.toml license must be GPL-3.0-only")
     if "version" in project:
         errors.append("pyproject.toml should use one authoritative dynamic version")
-    dynamic = data.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get("version", {})
+    dynamic = (
+        data.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get("version", {})
+    )
     if dynamic.get("attr") != "telega_backup._version.__version__":
-        errors.append("setuptools dynamic version is not tied to telega_backup._version.__version__")
+        errors.append(
+            "setuptools dynamic version is not tied to telega_backup._version.__version__"
+        )
 
     namespace: dict[str, str] = {}
     version_file = root / "src" / "telega_backup" / "_version.py"
@@ -68,23 +93,46 @@ def validate_version(root: Path) -> list[str]:
             errors.append(f"Unable to read authoritative version: {exc}")
     found = namespace.get("__version__")
     if found != EXPECTED_VERSION:
-        errors.append(f"Authoritative version is {found!r}; expected {EXPECTED_VERSION}")
+        errors.append(
+            f"Authoritative version is {found!r}; expected {EXPECTED_VERSION}"
+        )
     return errors
 
 
 def project_text_files(root: Path) -> list[Path]:
-    excluded = {".git", ".venv", "venv", "__pycache__", "build", "dist", ".pytest_cache", "node_modules"}
+    excluded = {
+        ".git",
+        "venv",
+        "__pycache__",
+        "build",
+        "dist",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "node_modules",
+    }
+    local_records = {root / relative for relative in LOCAL_RECORD_DIRECTORIES}
     files: list[Path] = []
-    for path in root.rglob("*"):
-        if not path.is_file() or any(part in excluded for part in path.parts):
-            continue
-        if "completion-report" in path.name:
-            continue
-        try:
-            path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            continue
-        files.append(path)
+    for directory, directories, filenames in root.walk():
+        directories[:] = [
+            name
+            for name in directories
+            if name not in excluded
+            and not name.startswith(".venv")
+            and not name.endswith(".egg-info")
+            and directory / name not in local_records
+        ]
+        for name in filenames:
+            if "completion-report" in name:
+                continue
+            path = directory / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            files.append(path)
     return files
 
 
@@ -100,21 +148,45 @@ def validate_structure(root: Path) -> list[str]:
 
 
 def validate_ignore(root: Path) -> list[str]:
-    text = (root / ".gitignore").read_text(encoding="utf-8") if (root / ".gitignore").exists() else ""
-    required = (
-        ".env", "*.pem", "*.key", "secrets/", ".venv/",
-        "/*-completion-report.md", "/docs/*-completion-report.md",
+    ignore_file = root / ".gitignore"
+    rules = (
+        ignore_file.read_text(encoding="utf-8").splitlines()
+        if ignore_file.is_file()
+        else []
     )
-    return [f".gitignore missing representative rule: {rule}" for rule in required if rule not in text]
+    required = (
+        ".env",
+        "*.pem",
+        "*.key",
+        "secrets/",
+        ".venv/",
+        ".venv.*",
+        ".venv*/",
+        ".vscode/",
+        *(f"/{relative}/" for relative in LOCAL_RECORD_DIRECTORIES),
+        "/*-completion-report.md",
+        "/docs/*-completion-report.md",
+    )
+    return [
+        f".gitignore missing representative rule: {rule}"
+        for rule in required
+        if rule not in rules
+    ]
 
 
 def validate_secrets(root: Path) -> list[str]:
     patterns = (
         (r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", "private key material"),
-        (r"(?<![A-Za-z0-9_])[0-9]{7,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])", "Telegram bot token"),
+        (
+            r"(?<![A-Za-z0-9_])[0-9]{7,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])",
+            "Telegram bot token",
+        ),
         (r"AKIA[0-9A-Z]{16}", "AWS access key"),
         (r"/home/[A-Za-z0-9._-]+/", "absolute home-directory path"),
-        (r"(?<![0-9])(?:10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})(?![0-9])", "private IP address"),
+        (
+            r"(?<![0-9])(?:10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})(?![0-9])",
+            "private IP address",
+        ),
     )
     errors: list[str] = []
     for path in project_text_files(root):
@@ -146,30 +218,51 @@ def validate_whitespace(root: Path) -> list[str]:
 
 def validate_cli(root: Path) -> list[str]:
     errors: list[str] = []
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(root / "src")
-    for command in (
-        [sys.executable, "-m", "telega_backup", "--version"],
-        [sys.executable, "-m", "telega_backup", "--check"],
-    ):
-        result = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            errors.append(f"CLI failed: {' '.join(command)}: {result.stderr.strip()}")
-        if "--version" in command and f"telega-backup {EXPECTED_VERSION}" not in result.stdout:
-            errors.append("CLI module version output is inconsistent")
-        if "--check" in command and "foundation: ready" not in result.stdout:
-            errors.append("CLI module foundation check did not report ready")
-
-    try:
-        console = subprocess.run(["telega-backup", "--version"], cwd=root, capture_output=True, text=True, check=False)
-    except FileNotFoundError:
-        print("INFO: telega-backup console entry point is not installed in this environment; module entry point verified.")
+    module_environment = os.environ.copy()
+    module_environment["PYTHONPATH"] = str(root / "src")
+    commands = [
+        ("CLI module", [sys.executable, "-m", "telega_backup"], module_environment)
+    ]
+    console = Path(sys.executable).with_name("telega-backup")
+    if console.is_file():
+        console_environment = os.environ.copy()
+        console_environment.pop("PYTHONPATH", None)
+        commands.append(
+            ("Installed console entry point", [str(console)], console_environment)
+        )
     else:
-        if console.returncode == 0:
-            if f"telega-backup {EXPECTED_VERSION}" not in console.stdout:
-                errors.append("Installed console entry point version is inconsistent")
-        else:
-            print("INFO: telega-backup console entry point is unavailable; module entry point verified.")
+        print(
+            "INFO: telega-backup console entry point is not installed beside the selected Python."
+        )
+
+    checks = (
+        ("--version", f"telega-backup {EXPECTED_VERSION}"),
+        ("--check", "Telega Backup foundation: ready"),
+    )
+    for label, command, environment in commands:
+        for argument, expected in checks:
+            try:
+                result = subprocess.run(
+                    [*command, argument],
+                    cwd=root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"{label} {argument} could not run: {exc}")
+                continue
+            if result.returncode != 0:
+                errors.append(
+                    f"{label} {argument} failed (exit {result.returncode}): "
+                    f"{result.stderr.strip()}"
+                )
+            elif result.stdout.strip() != expected:
+                errors.append(
+                    f"{label} {argument} returned {result.stdout.strip()!r}; expected {expected!r}"
+                )
     return errors
 
 
@@ -193,7 +286,7 @@ def main() -> int:
         return 1
 
     print("Foundation validation: PASS")
-    print(f"License: GPL-3.0-only")
+    print("License: GPL-3.0-only")
     print(f"Version: {EXPECTED_VERSION}")
     print("Required structure: PASS")
     print("CLI module entry point: PASS")

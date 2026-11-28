@@ -11,14 +11,15 @@
 
 - Never access production servers or production data.
 - Never use real Telegram credentials or personal data.
-- Never include private infrastructure details, hostnames, usernames, credentials or personal information in public repository documentation.
+- Keep private infrastructure details, hostnames, private usernames, credentials and personal information out of public repository documentation.
 - Never install global dependencies, acquire root privileges, or modify system configuration.
 - Never commit or push unless the project owner explicitly approves it.
 - Do not implement production backup, restore, database, Docker orchestration or transfer functionality during M00-001.
-- Keep all changes reviewable and record every command and validation result.
+- Keep changes reviewable and summarize validation results.
 
 ## Approved project decisions
 
+- The approved public GitHub owner handle is `Stoyalo1`.
 - Project language: English.
 - License: GPL-3.0-only.
 - Foundation version: 0.0.1.
@@ -41,15 +42,29 @@ The implementation must eventually consider multiple mounted filesystems, Docker
 
 ## Testing expectations
 
+- Match validation to the risk and scope of the change. Run only relevant functional checks for minor changes.
+- Use targeted unit and regression tests for ordinary features, defects and metadata changes.
+- Reserve comprehensive testing and failure injection for critical backup, encryption, integrity, security, retention and recovery functionality.
+- Delegate routine automated checks to CI and reuse results for unchanged behavior. Use existing environments and validation scripts where practical.
+- Use coverage to identify meaningful gaps. Prioritize tests that exercise important behavior, risks and failure paths.
 - Retain existing smoke tests.
-- Add targeted regression tests for defects and metadata discrepancies.
-- Run the foundation validation script and all available tests.
-- Report the Python version used for every test execution.
+- Report the Python version for Python tests that run.
 - A failure must produce a nonzero exit code and useful diagnostics.
 - Validation must cover untracked files; ordinary tracked-diff checks are insufficient.
 - No test may permanently corrupt or modify working project files.
 - Do not disable or remove failing tests to obtain a passing result.
 
+## Development records
+
+- Save every assigned development specification before implementation as `docs/specifications/<MILESTONE>/<TASK-ID>.md`.
+- Read the saved task specification when resuming interrupted work. If the required specification is unavailable, request it from the project owner.
+- Do not search unrelated user documents, private account directories or unrelated conversation histories for project requirements.
+- Save completion, debugging and corrective task reports in `docs/reports/<MILESTONE>/`. Name completion reports `<TASK-ID>-completion-report.md`.
+- Preserve historical reports and their validation evidence. Compare duplicates and record any differences before resolving them.
+- Keep `docs/reports/` and `docs/specifications/` out of public commits. Check both the ignore rules and the Git index before publication.
+
 ## Completion reporting
 
-A task completion report must contain: task ID, implementation status, repository location, complete directory tree, files created, files modified, commands executed, tests executed, actual results and exit codes, warnings/errors, security considerations, assumptions, owner questions, Git status and recommended next task. Stop after the assigned task and await project manager review.
+- Keep implementation prompts and completion reports concise.
+- Summarize changes, tests, results, blockers, decisions and Git status. Include detailed command logs only when troubleshooting failures.
+- Stop after the assigned task and await project manager review.
