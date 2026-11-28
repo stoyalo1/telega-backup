@@ -23,7 +23,7 @@ _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class ArchiveError(RuntimeError):
-    """The source could not be captured as a complete archive."""
+    """An archive or snapshot operation could not be completed."""
 
 
 @dataclass(frozen=True)

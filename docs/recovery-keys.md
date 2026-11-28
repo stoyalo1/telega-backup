@@ -1,4 +1,4 @@
-# Recovery keys and encrypted test archives
+# Recovery and signing keys
 
 ## Create and protect a recovery identity
 
@@ -56,3 +56,20 @@ tar --list --verbose --numeric-owner --file "$work/recovered.tar"
 ```
 
 After reviewing the member paths and link targets, extract into a new disposable directory if needed. Protect and remove scratch plaintext when it is no longer needed. An uncatchable termination can leave a private staging file. An unsigned checksum checks integrity against the supplied digest. Anyone with the public recipient can encrypt a replacement archive, so establish sender identity through trusted metadata. [Format and authenticity](backup-format.md#integrity-and-authenticity)
+
+## Signing keys and trust
+
+Use a dedicated Minisign signing key pair separate from all age recovery identities. For a synthetic unattended test, generate the pair in a protected directory. `-W` creates a secret key without a passphrase so an unattended signer can open it.
+
+```bash
+umask 077
+minisign -G -W -s "$synthetic_signing_key" -p "$synthetic_public_key"
+```
+
+Provision the secret as a regular file owned by the signing account with mode `0600` or read-only `0400`. Keep it outside archive sources and the published snapshot. A container can receive a protected read-only secret file owned by its runtime account. Restrict access to the signing host because the unattended key relies on that host's file and process protections. Keep age private identities on the trusted recovery machine.
+
+Provision Minisign public keys separately through an authenticated channel. Record the trusted fingerprint, which is the SHA-256 of the decoded public key record. Supply these keys explicitly when verifying a snapshot. A public key downloaded beside a backup carries no independent trust.
+
+For rotation, provision the new pair and use it to sign future indexes. Keep previously trusted public keys in the recovery key set for as long as corresponding backups are retained. Only the currently used private key is needed for signing new snapshots. [Minisign usage](https://jedisct1.github.io/minisign/)
+
+A compromised online signing key can authorize forged indexes and can make bad snapshots look authentic. Stop using that key and review affected backups against independently recorded digests or trusted records. A valid signature also allows replay of old snapshots. Use a separately trusted snapshot ID or catalog to establish what should be recovered and how recent it is. [Manual emergency recovery](backup-format.md#manual-emergency-recovery)

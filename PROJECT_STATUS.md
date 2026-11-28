@@ -45,8 +45,14 @@ The project owner on GitHub is `Stoyalo1`.
 ## M01-002
 
 - Streaming Zstandard compression and native age encryption are implemented for synthetic TAR payloads. The producer accepts public recipients, records SHA-256 and size, and publishes complete ciphertext atomically. [Backup format](docs/backup-format.md)
-- Independent recovery passed locally and in the non-root Debian AMD64 image. The CI workflow now provisions the archive utilities on both Python versions. Hosted verification awaits publication.
-- Recovery identity handling and key rotation are documented. Snapshot packaging, sender authentication, splitting, export and production recovery remain future work. [Recovery keys](docs/recovery-keys.md)
+- Independent recovery passed locally and in the non-root Debian AMD64 image. The published milestone passed hosted CI. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46104628365)
+- Recovery identity handling and key rotation are documented. [Recovery keys](docs/recovery-keys.md)
+
+## M01-003
+
+- Local snapshots now bind encrypted manifests and ordered ciphertext parts to a detached Minisign signature. Splitting, full snapshot verification and selected archive reassembly are available through the Python API. [Backup format](docs/backup-format.md)
+- Independent recovery and tamper rejection passed, including the installed non-root AMD64 runtime. Awaiting project manager review and hosted verification after publication.
+- Single-file export design, catalog freshness policy and production restoration remain open.
 
 ## Remaining verification tasks
 

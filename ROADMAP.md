@@ -30,4 +30,8 @@ Specify full, immutable component-based recovery points and implement versioned 
 
 ## M01-002 — Streaming compression and encryption
 
-Stream GNU TAR payloads through Zstandard and age for synthetic capture. Verify private recovery with standard tools, record encrypted archive integrity, and provide the archive utilities in Docker and CI. The local implementation awaits project manager review.
+Stream GNU TAR payloads through Zstandard and age for synthetic capture. Verify private recovery with standard tools, record encrypted archive integrity, and provide the archive utilities in Docker and CI. The published commit passed hosted CI.
+
+## M01-003 — Signed multipart snapshots
+
+Split ciphertext, verify and reassemble archives, and publish completed signed snapshots. Document the independent recovery procedure and verify the non-root AMD64 runtime. The local implementation awaits project manager review.

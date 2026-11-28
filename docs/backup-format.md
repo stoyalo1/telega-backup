@@ -1,6 +1,6 @@
 # Portable backup format version 1
 
-The hybrid snapshot manifests and experimental GNU TAR capture are implemented. M01-002 streams a synthetic TAR payload through Zstandard and age. The archive envelope and transport layout define the planned snapshot packaging.
+Version 1 defines signed local snapshots of independently encrypted GNU TAR archives. M01-003 binds the encrypted content manifest and all ciphertext parts to a detached Minisign signature.
 
 ## Hybrid component-based snapshots
 
@@ -16,24 +16,37 @@ A repository groups one or more servers. A snapshot belongs to one server and de
 | `incomplete` | Capture finished unsuccessfully. Metadata can retain usable archives for inspection. The snapshot is ineligible as a recovery point. |
 | `completed` | Capture finished with at least one archive for each listed component. Verify the full intended scope and transport membership before publishing the recovery point. |
 
-A completed snapshot is immutable. An archive, part, component set, dependency or group change requires a new snapshot ID. The models freeze manifest records and validate structure. The future publisher must enforce write-once snapshot identities and verify underlying objects before making a recovery point available.
+A completed snapshot is immutable. An archive, part, component set, dependency or group change requires a new snapshot ID. The models freeze manifest records and validate structure. The local publisher commits a new directory after all required objects and their signature are ready.
 
 An application consistency group names components collected during one coordinated operation. A Nextcloud group could include configuration, a database export and application data. A dependency records which component must be available before recovering another. Group members and both ends of a dependency must belong to the same snapshot. Dependencies are acyclic. A dependency guides application recovery while each archive remains independently extractable. Group membership records coordination performed by a backup producer. Live TAR capture supplies no snapshot or application consistency guarantee.
 
 ## Archive envelope and transport layout
 
-1. Create the payload as a standard GNU TAR with POSIX PAX headers for Linux metadata and names relative to the selected source. Place it as `payload.tar` with a protected `manifest.json` in a second TAR. This manifest describes the archive and includes the payload size and SHA-256.
-2. Compress the envelope with Zstandard at a configurable level, with level 3 as the default. Use a standard frame that requires no external dictionary. [Zstandard documentation](https://meta.github.io/zstd/)
-3. Encrypt each archive independently with age using native X25519 public-key recipients. Keep decryption identities separate from backup objects. [age project](https://github.com/FiloSottile/age)
-4. Optionally split the ciphertext into ordered byte ranges. The default maximum part size is 1,900,000,000 bytes with splitting enabled. An unsplit archive has one part containing its entire ciphertext.
+Each component archive retains its M01-002 GNU TAR payload compressed with Zstandard and encrypted with native age X25519 recipients. Split the finished ciphertext into consecutive bytes, with a default maximum of 1,900,000,000 bytes per part. A positive byte count overrides the limit. Disabling splitting produces a single part of any size. Parts use contiguous one-based indexes and unique opaque UUIDv4 names. The part files contain ciphertext bytes with no additional headers.
 
-In the portable directory layout, the snapshot root is `<repository-id>/<server-id>/<snapshot-id>/`. Store the external `transport.json` there and the parts at `<component-id>/<archive-id>/<part-id>.part` relative to it. The protected snapshot record must be encrypted before storage and can be carried separately from the independently encrypted archives. Its packaging and authentication are open for review. Providers map these logical objects to their own storage. Telegram is one possible provider.
+The portable directory layout is organized as follows.
 
-An optional single-file export may bundle the encrypted snapshot record, transport index, public authentication records and ciphertext parts in an outer TAR. Each enclosed archive retains independent recovery. Index placement, exact package layout and truncation detection need review before implementation.
+```text
+<repository-id>/<server-id>/<snapshot-id>/
+├── snapshot.json.age
+├── transport.json
+├── transport.json.minisig
+└── <component-id>/<archive-id>/<part-id>.part
+```
+
+`snapshot.json.age` is the UTF-8 protected snapshot manifest encrypted directly with age. It contains source metadata and each archive's TAR integrity. The producer encrypts this record after preparing the parts. It then writes the external transport index with the encrypted manifest's SHA-256 and size and signs the finalized index verbatim. This construction avoids circular metadata dependencies. Components retain independent encrypted TARs. Storage providers map these logical objects to their own storage.
+
+`split_archive` publishes a new part directory and returns a `TransportArchive`. `publish_snapshot` accepts a completed `SnapshotManifest`, a mapping from each required archive ID to its ciphertext path and `EncryptedArchive` capture result, public age recipients, and a Minisign key pair. It validates every capture's membership, size and digest before publishing the signed directory. `verify_snapshot` verifies the complete envelope using explicitly trusted public signing keys and a recovery identity. `reassemble_archive` verifies a selected signed archive and publishes ciphertext, using the signed part order regardless of the filesystem's enumeration order.
+
+A snapshot is complete when it declares `completed`, includes an archive for every required component, and the signed index, encrypted manifest and all required ciphertext parts agree. The verifier checks exact membership and the full archive digests. Selected archive recovery checks the signed metadata and the requested archive. Full snapshot verification checks every required archive and the decrypted membership.
+
+The original encrypted archives remain available after splitting. The parts take the same total data bytes as their ciphertext, plus filesystem slack and directory entries. Snapshot publication adds the encrypted JSON manifest, an index that grows with the number of parts, and a small signature. If captures and the published snapshot are retained together, allow about twice the ciphertext size plus metadata and allocation overhead. Recovery needs space for the reassembled ciphertext, the decrypted TAR, and any extracted files retained in scratch storage.
+
+Directory publication requires Linux `renameat2` with no-replace support on the destination filesystem. Reassembly uses atomic no-overwrite file publication. Handled failures clean up the private staging paths. Keep source archives and destination directories stable. The optional single-file export layout, signature placement and detection of truncated exports remain for M01-004.
 
 ## Experimental encrypted TAR payload
 
-`create-encrypted-test-archive` produces a `.tar.zst.age` containing the selected GNU TAR payload directly. Decrypt and decompress it to recover an ordinary TAR. Protected envelope assembly belongs to snapshot packaging. The capture API returns the generated archive ID, capture time and TAR SHA-256 and byte count as `ArchiveMetadata`, alongside ciphertext `ArchiveIntegrity`. It can also describe the ciphertext as a single part in the existing transport schema. The CLI reports the opaque archive ID and ciphertext integrity.
+`create-encrypted-test-archive` produces a `.tar.zst.age` containing the selected GNU TAR payload directly. Decrypt and decompress it to recover an ordinary TAR. The signed snapshot envelope carries the protected manifest separately. The capture API returns the generated archive ID, capture time and TAR SHA-256 and byte count as `ArchiveMetadata`, alongside ciphertext `ArchiveIntegrity`. It can also describe the ciphertext as a single part in the existing transport schema. The CLI reports the opaque archive ID and ciphertext integrity.
 
 Capture sends TAR and compressed bytes through pipes. Age writes ciphertext to an owner-only staging file. The engine inspects the streaming TAR for completeness, checks every process, calculates the final ciphertext size and SHA-256, and publishes atomically to a new path. Compression accepts levels 1–19 with a default of 3, and a positive thread count with a default of 2. Working memory varies with the selected Zstandard settings and GNU TAR metadata. [Zstandard CLI documentation](https://manpages.debian.org/bookworm/zstd/zstd.1.en.html)
 
@@ -46,8 +59,8 @@ Records are UTF-8 JSON objects. The shared header is `manifest_kind`, `manifest_
 | Kind | Additional fields |
 | --- | --- |
 | Protected `snapshot` | `state`, `timestamps` (`created_at` and `finished_at` when finished), `components`, `consistency_groups` and `dependencies`. |
-| Protected `archive-content` | `component_id`, `component_kind`, `source` and `archive`. Included as `manifest.json` inside the archive envelope. |
-| External `transport-index` | `archives`, each with `component_id`, `archive_id`, `ciphertext` integrity and ordered `parts`. |
+| Protected `archive-content` | `component_id`, `component_kind`, `source` and `archive`. This model represents an individual protected archive record. |
+| External `transport-index` | `archives`, each with `component_id`, `archive_id`, `ciphertext` integrity and ordered `parts`. Signed indexes also require `encrypted_manifest` integrity and `signing_key_id`. |
 
 A protected component has a `component_id`, a `component_kind` of `application` or `system`, a `source` with `path` and an optional `label`, and an `archives` array. Its archive entries carry `archive_id`, `captured_at` and `payload` integrity. A consistency group has `group_id` and an array of `component_ids`. A dependency has `component_id` and `requires_component_id`.
 
@@ -57,59 +70,118 @@ The transport index allowlists the fields above. Source paths, application names
 
 ## Integrity and authenticity
 
-SHA-256 verifies bytes against known digests. Trusted metadata must bind the format versions, repository, server and snapshot IDs, and the exact component and archive membership. For every archive it must bind the whole ciphertext size and SHA-256 and the ordered sequence of part IDs, indexes, sizes and SHA-256 digests. When recovering a whole snapshot, the same trust boundary must bind the protected snapshot record to that snapshot and index. Verify the trusted record before accepting part order, identity or checksums. Verify the decrypted archive manifest's IDs against that record before using the payload.
+Minisign signs the exact finalized bytes of `transport.json` in a detached `transport.json.minisig`. The verifier uses public keys provisioned separately from the snapshot and verifies those exact bytes before decoding the index. `signing_key_id` is the lowercase SHA-256 of the decoded Minisign public key record. The verifier matches it to the key that verified the signature. Keep previously trusted public keys available for older snapshots. [Minisign usage](https://jedisct1.github.io/minisign/)
 
-An unsigned checksum can be replaced alongside the data it describes. Age authenticates ciphertext during decryption, and anyone with the recipient public key can encrypt a replacement. Establish backup origin through an authenticated catalog or a signature verified with a trusted signing key. The authentication format, signed bytes, trust roots and key rotation remain open. Preserve original metadata bytes for authentication when the review defines what is signed.
+The signature binds the version, repository, server and snapshot IDs, the exact encrypted manifest size and digest, and every archive's identity, aggregate integrity, ordered part IDs, sizes and digests. Verify the encrypted manifest before decryption and check that its identity and archive membership agree with the signed index. A valid index cannot stand in for required data that is missing. The local implementation allows up to 64 MiB per JSON or encrypted manifest object and 16 KiB per signature. Archive content is streamed in bounded chunks, and metadata memory scales with the number of parts.
 
-## Proposed snapshot envelope recovery
+Age authenticates ciphertext during decryption. Anyone with the public recipient can encrypt a replacement, and an unsigned SHA-256 can be replaced alongside the data. Verify the detached signature with an independently trusted signing key. An online signing key can be stolen or used by a compromised producer. A valid signature also permits replay of an older snapshot. Use independent records to select the expected snapshot ID and establish freshness. [Signing key management](recovery-keys.md#signing-keys-and-trust)
 
-Use a trusted backup record, Bash, GNU TAR, age, Zstandard and coreutils. For application recovery, identify the component's consistency group and dependencies in the protected snapshot record. Check the record's state and identity before relying on it. Use a fresh private scratch directory, select the desired archive, and obtain its exact part list from the authenticated index. In this two-part example, compare each size and digest with its index entry before concatenating the parts.
+## Manual emergency recovery
+
+Use Bash, Minisign, jq, age, Zstandard, coreutils and GNU TAR on a trusted recovery machine. Choose the expected snapshot and archive IDs using records you trust. Use the Minisign public key you provisioned separately and the applicable recovery identity. The example takes these arguments in order: snapshot directory, trusted public key file, recovery identity file, expected snapshot ID, archive ID, and a new private output directory outside the snapshot. It prepares one archive. Repeat for all required archives when recovering an application or whole snapshot.
 
 ```bash
+# Signed snapshot emergency recovery
+set -euo pipefail
 umask 077
-work=$(mktemp -d)
-wc -c < "$archive_dir/$part1_id.part"
-sha256sum -- "$archive_dir/$part1_id.part"
-wc -c < "$archive_dir/$part2_id.part"
-sha256sum -- "$archive_dir/$part2_id.part"
+snapshot=$1
+trusted_key=$2
+identity=$3
+snapshot_id=$4
+archive_id=$5
+work=$6
+mkdir -m 700 -- "$work"
+trap 'rm -f -- "$work/.snapshot.json" "$work/.archive.age" "$work/.payload.tar"' EXIT
+check_blob() {
+    local file=$1 bytes=$2 expected_hash=$3 actual_hash
+    [[ -f "$file" && ! -L "$file" ]]
+    [[ $bytes =~ ^[1-9][0-9]*$ && $expected_hash =~ ^[0-9a-f]{64}$ ]]
+    [[ "$(wc -c < "$file")" == "$bytes" ]]
+    actual_hash=$(sha256sum < "$file")
+    [[ ${actual_hash%% *} == "$expected_hash" ]]
+}
+for name in transport.json transport.json.minisig snapshot.json.age; do
+    [[ -f "$snapshot/$name" && ! -L "$snapshot/$name" ]]
+    cp -- "$snapshot/$name" "$work/$name"
+done
+index="$work/transport.json"
+minisign -V -q -p "$trusted_key" -m "$index" -x "$work/transport.json.minisig"
+key_id=$(sed -n '2p' -- "$trusted_key" | base64 -d | sha256sum)
+key_id=${key_id%% *}
+jq -e --arg id "$snapshot_id" --arg key "$key_id" '
+    .manifest_kind == "transport-index" and .manifest_version == 1 and
+    .archive_format_version == 1 and .snapshot_id == $id and .signing_key_id == $key
+' "$index" >/dev/null
+
+check_blob "$work/snapshot.json.age" \
+    "$(jq -er '.encrypted_manifest.size_bytes' "$index")" \
+    "$(jq -er '.encrypted_manifest.sha256' "$index")"
+age --decrypt --identity "$identity" -- "$work/snapshot.json.age" > "$work/.snapshot.json"
+jq -e --slurpfile index "$index" '
+    $index[0] as $i |
+    .manifest_kind == "snapshot" and .manifest_version == 1 and
+    .archive_format_version == 1 and .state == "completed" and
+    .snapshot_id == $i.snapshot_id and .repository_id == $i.repository_id and
+    .server_id == $i.server_id and all(.components[]; .archives | length > 0) and
+    ([.components[] | .component_id as $c | .archives[] | [$c, .archive_id]] | sort) ==
+    ([$i.archives[] | [.component_id, .archive_id]] | sort)
+' "$work/.snapshot.json" >/dev/null
+mv -- "$work/.snapshot.json" "$work/snapshot.json"
+
+uuid='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+jq -ec --arg id "$archive_id" '[.archives[] | select(.archive_id == $id)] |
+    select(length == 1) | .[0]' "$index" > "$work/archive.json"
+record="$work/archive.json"
+jq -e --arg uuid "$uuid" '
+    (.component_id | test($uuid)) and (.archive_id | test($uuid)) and
+    (.parts | length > 0 and map(.index) == [range(1; length + 1)]) and
+    all(.parts[]; .part_id | test($uuid)) and
+    (.parts | map(.part_id) | length == (unique | length))
+' "$record" >/dev/null
+component=$(jq -er '.component_id' "$record")
+part_dir="$snapshot/$component/$archive_id"
+[[ -d "$snapshot/$component" && ! -L "$snapshot/$component" ]]
+[[ -d "$part_dir" && ! -L "$part_dir" ]]
+shopt -s nullglob dotglob
+physical=("$part_dir"/*)
+part_count=$(jq -er '.parts | length' "$record")
+[[ ${#physical[@]} == "$part_count" ]]
+jq -er '.parts[] | [.part_id, .size_bytes, .sha256] | @tsv' "$record" > "$work/parts.tsv"
+declare -A seen=()
+while IFS=$'\t' read -r id bytes hash; do
+    part="$part_dir/$id.part"
+    check_blob "$part" "$bytes" "$hash"
+    inode=$(stat -c '%d:%i' -- "$part")
+    [[ ! ${seen[$inode]+duplicate} ]]
+    seen[$inode]=1
+    cat -- "$part" >> "$work/.archive.age"
+done < "$work/parts.tsv"
+check_blob "$work/.archive.age" "$(jq -er '.ciphertext.size_bytes' "$record")" \
+    "$(jq -er '.ciphertext.sha256' "$record")"
+mv -- "$work/.archive.age" "$work/archive.age"
+
+age --decrypt --identity "$identity" -- "$work/archive.age" | zstd -dc > "$work/.payload.tar"
+jq -ec --arg component "$component" --arg id "$archive_id" '
+    .components[] | select(.component_id == $component) |
+    .archives[] | select(.archive_id == $id) | .payload
+' "$work/snapshot.json" > "$work/payload.json"
+check_blob "$work/.payload.tar" "$(jq -er '.size_bytes' "$work/payload.json")" \
+    "$(jq -er '.sha256' "$work/payload.json")"
+mv -- "$work/.payload.tar" "$work/payload.tar"
+tar --list --verbose --numeric-owner --file "$work/payload.tar"
 ```
 
-```bash
-cat -- "$archive_dir/$part1_id.part" "$archive_dir/$part2_id.part" > "$work/archive.age"
-wc -c < "$work/archive.age"
-sha256sum -- "$work/archive.age"
-```
-
-Compare the assembled size and digest with the authenticated ciphertext record. Continue after a match and stop on any tool error. Inspect the envelope listing and require exactly the two expected regular files.
+Review the listing and link targets first. Use an unprivileged account and a fresh directory to inspect a disposable restoration. The following example uses the same arguments as the verification block.
 
 ```bash
-if (set -o pipefail; age --decrypt --identity "$identity" "$work/archive.age" | zstd -dc) \
-    > "$work/.archive.tar"; then
-  mv -- "$work/.archive.tar" "$work/archive.tar"
-else
-  rm -f -- "$work/.archive.tar"
-  exit 1
-fi
-tar --list --verbose --file "$work/archive.tar"
-```
-
-```bash
-mkdir -- "$work/envelope" "$work/restored"
-tar --extract --no-same-owner --no-same-permissions --file "$work/archive.tar" \
-  --directory "$work/envelope" -- manifest.json payload.tar
-wc -c < "$work/envelope/payload.tar"
-sha256sum -- "$work/envelope/payload.tar"
-tar --list --verbose --numeric-owner --file "$work/envelope/payload.tar"
-```
-
-Check the protected manifest's versions and all repository, server, snapshot, component and archive identifiers against the expected record. Compare the payload size and digest with the values above. Review member paths and link targets before extracting into the disposable directory with an unprivileged user. A captured symbolic link can still point outside the restored tree.
-
-```bash
-tar --extract --file "$work/envelope/payload.tar" --directory "$work/restored" \
+# Extract the inspected synthetic payload
+set -euo pipefail
+umask 077
+work=$6
+mkdir -- "$work/restored"
+tar --extract --file "$work/payload.tar" --directory "$work/restored" \
   --no-same-owner --same-permissions --acls --xattrs --xattrs-include='user.*'
 ```
-
-Compare restored data and metadata with the intended component. Repeat for each archive in a component and each component required by the consistency group or dependency relationships.
 
 ## Experimental local TAR capture
 
@@ -132,4 +204,4 @@ Capture streams bytes in fixed-size chunks, with additional GNU TAR memory for d
 
 - Version 1 readers reject malformed records and unsupported versions. They may ignore optional unknown fields. Additive fields must preserve existing recovery semantics. Use an explicit new version for incompatible fields or recovery semantics and retain support for published versions. The hybrid layout supersedes the unpublished backup-ID draft.
 - Future incremental and differential formats need explicit base identities and chain verification. Deduplication must preserve identity, integrity and recovery boundaries. Repository and server identity already give a scope for multiple servers. Additional providers can reuse the format.
-- Review sender authentication, catalog trust, snapshot metadata packaging and signing, and the exact single-file export layout before implementing them. Privileged recovery and application quiescing policies also need review.
+- Single-file export packaging is pending for M01-004. A trusted catalog and freshness policy, privileged recovery and application quiescing also need review.

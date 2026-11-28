@@ -21,6 +21,8 @@ telega-backup/
 - `telega_backup.manifests` defines the repository, server and snapshot identity, protected snapshot and archive content records, and the minimal external transport index. It validates state, identifiers and recovery relationships using the standard library.
 - `telega_backup.archive` creates private local TAR payloads from an explicitly selected synthetic source directory. GNU TAR streams into a staging file with SHA-256 and byte counting. Header and capture checks precede atomic publication without overwriting another file.
 - `telega_backup.encrypted_archive` reuses TAR capture and atomic publication for encrypted synthetic data. It inspects and hashes the TAR stream, forwards it through Zstandard and age, and records ciphertext integrity. Its verification utility publishes a private TAR on the recovery machine after both subprocesses complete successfully.
+- `telega_backup.archive_parts` streams ciphertext into opaque part files and verifies bytes in the order authenticated by the snapshot reader.
+- `telega_backup.snapshot` publishes and verifies signed local snapshot directories. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
 
 ## Hybrid snapshots
 
@@ -28,9 +30,9 @@ A repository groups servers. Each server has immutable full recovery points made
 
 ## Archive pipeline
 
-The encrypted producer pipes GNU TAR through Zstandard and age to ciphertext staging. Its manifest result provides both payload and ciphertext integrity. Full snapshot envelope packaging and optional splitting are later stages. The external index describes opaque archive and part identities and ciphertext integrity. Storage providers, including a future Telegram adapter, map those objects to their own storage. Recovery uses trusted metadata and standard Linux tools. [Backup format](backup-format.md)
+The encrypted producer pipes GNU TAR through Zstandard and age to ciphertext staging. Its manifest result provides both payload and ciphertext integrity. The snapshot publisher optionally splits each archive, encrypts the protected JSON, signs the finalized external index and atomically publishes the completed directory. The signed index binds archive and part IDs, order and integrity, as well as the exact encrypted manifest. Storage providers, including a future Telegram adapter, can map the opaque objects to their own storage. Recovery uses trusted metadata and standard Linux tools. [Backup format](backup-format.md)
 
-The engine reads a live filesystem. Snapshot publication, application coordination and database consistency guarantees belong to future worker and publication stages.
+The engine reads a live filesystem. Application coordination and database consistency guarantees belong to future worker stages.
 
 ## Deferred architecture
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M01-003
+
+- Stream encrypted archives into opaque parts, with per-part and aggregate integrity and atomic no-overwrite reassembly.
+- Publish completed snapshots with encrypted content manifests and detached Minisign signatures over the finalized transport indexes.
+- Document independent emergency recovery and signing key rotation. Add Minisign to Docker and the integration-test workflow.
+
 ## 0.0.1 — M01-002
 
 - Stream synthetic GNU TAR captures through configurable Zstandard and native age public-key encryption, with manifest integrity records and atomic ciphertext publication.

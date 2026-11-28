@@ -74,12 +74,7 @@ def create_encrypted_archive(
     cancelled: Callable[[], bool] | None = None,
 ) -> EncryptedArchive:
     """Capture a TAR, compress it and encrypt it without staging plaintext."""
-    addresses = (recipients,) if isinstance(recipients, str) else tuple(recipients)
-    if not addresses or any(
-        not isinstance(address, str) or _X25519_RECIPIENT.fullmatch(address) is None
-        for address in addresses
-    ):
-        raise ArchiveError("Supply native age X25519 public recipients.")
+    age_options = _recipient_arguments(recipients)
     if type(compression_level) is not int or not 1 <= compression_level <= 19:
         raise ArchiveError("Zstandard compression level must be in the range 1–19.")
     if type(compression_threads) is not int or compression_threads < 1:
@@ -87,9 +82,6 @@ def create_encrypted_archive(
 
     zstd = _tool("zstd")
     age = _tool("age")
-    age_options = [
-        option for address in addresses for option in ("--recipient", address)
-    ]
     with _prepare_tar_capture(source, output, exclusions, cancelled) as capture:
         with ExitStack() as children:
             pipeline = _Pipeline(children, cancelled)
@@ -143,6 +135,16 @@ def create_encrypted_archive(
         ciphertext = _file_integrity(capture.staging, cancelled)
         metadata = ArchiveMetadata(ArchiveId(uuid4()), datetime.now(UTC), payload)
     return EncryptedArchive(metadata, ciphertext)
+
+
+def _recipient_arguments(recipients: Iterable[str]) -> list[str]:
+    addresses = (recipients,) if isinstance(recipients, str) else tuple(recipients)
+    if not addresses or any(
+        not isinstance(address, str) or _X25519_RECIPIENT.fullmatch(address) is None
+        for address in addresses
+    ):
+        raise ArchiveError("Supply native age X25519 public recipients.")
+    return [option for address in addresses for option in ("--recipient", address)]
 
 
 def decrypt_test_archive(

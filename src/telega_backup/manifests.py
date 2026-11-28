@@ -534,6 +534,8 @@ class TransportIndex:
 
     identity: SnapshotIdentity
     archives: tuple[TransportArchive, ...]
+    encrypted_manifest: ArchiveIntegrity | None = None
+    signing_key_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, SnapshotIdentity):
@@ -546,6 +548,15 @@ class TransportIndex:
             (part.part_id for archive in self.archives for part in archive.parts),
             "part",
         )
+        if self.encrypted_manifest is None and self.signing_key_id is None:
+            return
+        if not isinstance(self.encrypted_manifest, ArchiveIntegrity) or (
+            not isinstance(self.signing_key_id, str)
+            or re.fullmatch(r"[0-9a-f]{64}", self.signing_key_id) is None
+        ):
+            raise ManifestError(
+                "A signed index requires encrypted manifest integrity and a signing key ID."
+            )
 
     def validate_against(self, snapshot: SnapshotManifest) -> None:
         """Require exact archive membership for a completed protected snapshot."""
@@ -569,11 +580,15 @@ class TransportIndex:
     @classmethod
     def from_dict(cls, value: object) -> Self:
         fields = _object(value, "Transport index")
+        manifest = fields.get("encrypted_manifest")
+        key_id = fields.get("signing_key_id")
         return cls(
             _read_header(fields, "transport-index"),
             tuple(
                 TransportArchive.from_dict(item) for item in _array(fields, "archives")
             ),
+            ArchiveIntegrity.from_dict(manifest) if manifest is not None else None,
+            _string(key_id, "signing_key_id") if key_id is not None else None,
         )
 
     @classmethod
@@ -581,10 +596,14 @@ class TransportIndex:
         return cls.from_dict(_load_json(value))
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        fields: dict[str, object] = {
             **_header("transport-index", self.identity),
             "archives": [archive.to_dict() for archive in self.archives],
         }
+        if self.encrypted_manifest is not None:
+            fields["encrypted_manifest"] = self.encrypted_manifest.to_dict()
+            fields["signing_key_id"] = self.signing_key_id
+        return fields
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), sort_keys=True)

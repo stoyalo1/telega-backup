@@ -47,10 +47,12 @@ jobs:
       - name: Install archive test utilities
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends acl age zstd
+          sudo apt-get install -y --no-install-recommends acl age jq minisign zstd
           tar --version
           zstd --version
           age --version
+          minisign -v
+          jq --version
           for utility in age-keygen getfacl setfacl; do
             command -v "$utility"
           done
