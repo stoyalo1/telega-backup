@@ -37,6 +37,16 @@ Compose uses project-scoped Docker named volumes. Set any of the following varia
 
 Fresh volumes use the permissions prepared in the image. Any existing test volumes must allow UID and GID `10001` to access them. Use separate test volumes for this foundation.
 
+### Container diagnostics
+
+```sh
+docker compose run --rm telega-backup diagnostics --json
+docker compose run --rm -e TELEGA_BACKUP_LOG_DIR=/data/logs \
+  -e TELEGA_BACKUP_LOG_LEVEL=DEBUG telega-backup diagnostics --json
+```
+
+The second command enables file logging on the `/data` volume. The image configures `/config`, `/data` and `/staging` for diagnostics, with permissions assessed as UID and GID `10001`. [Logging settings](diagnostics.md#configuration)
+
 ### Dockge
 
 Keep the full checkout in its own directory under Dockge's configured stacks directory so `compose.yaml` can build from the adjacent `Dockerfile` and source. Scan the stacks directory in Dockge, then run the one-shot Compose commands from the checkout on the Docker host. Leave the `cli` profile inactive for regular stack startup. [Dockge stack management](https://github.com/louislam/dockge#can-i-manage-existing-stacks)

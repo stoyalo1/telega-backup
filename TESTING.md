@@ -24,6 +24,10 @@ Use `bash scripts/validate-foundation.sh` for changes that affect the foundation
 
 Regression tests use synthetic fixtures for incorrect metadata, console failures, missing required files, disabled ignore rules, secret patterns and whitespace violations. The fixtures also verify that the validator skips local archives and clean up on exit. Use disposable fixtures for failure injection.
 
+## Logging and diagnostic tests
+
+The pytest suite checks log levels and formats, rotation and file failures, redaction, diagnostic safety and CLI compatibility. `tests/conftest.py` supplies disposable nested trees, empty files and directories, binary and Unicode fixtures, permissions, a relative symbolic link and synthetic credentials for reuse in future tests.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.
@@ -40,4 +44,4 @@ Ruff lint and format checks, mypy, Bandit, and all 10 pre-commit hooks passed. G
 
 The project manager accepted M00-002 and its finalization report. Ruff and mypy hooks use `uv run --locked` to share tool versions with manual checks.
 
-The clean locked install reused a populated package cache on AMD64. Cold-cache dependency installation, ARM64 testing and GitHub Actions execution remain open.
+The clean locked install reused a populated package cache on AMD64. Cold-cache dependency installation and ARM64 build and runtime verification remain open. Hosted CI evidence for subsequent milestones is recorded in [Project Status](PROJECT_STATUS.md).

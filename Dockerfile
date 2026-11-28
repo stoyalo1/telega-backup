@@ -18,6 +18,9 @@ RUN groupadd --gid 10001 telega-backup \
 
 COPY --from=build /opt/telega-backup/.venv /opt/telega-backup/.venv
 ENV PATH="/opt/telega-backup/.venv/bin:${PATH}" \
+    TELEGA_BACKUP_CONFIG=/config/config.yaml \
+    TELEGA_BACKUP_DATA_DIR=/data \
+    TELEGA_BACKUP_TEMP_DIR=/staging \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /data

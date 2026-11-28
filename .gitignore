@@ -15,6 +15,10 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
+# Application logs, including rotations
+telega-backup.log
+telega-backup.log.*
+
 # Environment and secrets
 .env
 .env.*

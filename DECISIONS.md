@@ -19,3 +19,5 @@
 - **DEC-017:** The approved public GitHub owner handle is `Stoyalo1`.
 - **DEC-018:** Keep local completion reports at `docs/reports/<MILESTONE>/<TASK-ID>-completion-report.md` and save task specifications at `docs/specifications/<MILESTONE>/<TASK-ID>.md`. Exclude both directories from public commits.
 - **DEC-019:** Run the Ruff and mypy Git hooks through `uv run --locked` so they share the development tool versions in `uv.lock` with manual checks.
+- **DEC-020:** The owner consolidated the original M00-005, M00-006 and M00-007 into M00-005 for logging, diagnostics, essential test infrastructure and the final foundation review.
+- **DEC-021:** Use standard-library logging with console output by default and optional per-process file rotation. Share diagnostic directory metadata and recent log timestamps and severity.

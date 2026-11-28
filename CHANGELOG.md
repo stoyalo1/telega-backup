@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M00-005
+
+- Add configurable console and rotating file logs with UTC timestamps and credential redaction.
+- Add human-readable and JSON diagnostics to the CLI and document persistent Docker logging.
+- Add reusable synthetic filesystem and credential fixtures and complete the combined foundation review.
+
 ## 0.0.1 — M00-004
 
 - Add a multi-stage Python 3.12 slim Debian image with a locked, non-root CLI installation.

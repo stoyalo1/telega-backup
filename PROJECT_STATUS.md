@@ -7,7 +7,6 @@ The project owner on GitHub is `Stoyalo1`.
 - Foundation implementation: complete.
 - Corrective implementation M00-001-FIX-001: complete and validated.
 - M00-001: recorded as conditionally accepted by the project manager. The initial local foundation commit is present.
-- M00 milestone: not complete; later M00 work remains outside this task.
 
 ## M00-002
 
@@ -27,9 +26,15 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## M00-004
 
-- The Docker and Compose CLI foundation is implemented and awaits project manager review.
+- The Docker and Compose CLI foundation is committed and published. Both hosted Python jobs and the secret scan passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46095893992)
 - The deployment prepares named storage volumes and reserves port 8765 for the future dashboard. Backup functionality remains deferred.
 - The Linux AMD64 image built successfully. The installed CLI, non-root runtime and writable Compose volumes passed smoke checks. ARM64 build and runtime verification remain pending.
+
+## M00-005
+
+- The owner combined the original M00-005, M00-006 and M00-007 into the final foundation task.
+- Logging, shareable CLI diagnostics and reusable synthetic fixtures are implemented. The foundation awaits project manager review. [Logging and diagnostics](docs/diagnostics.md)
+- All 37 local tests passed on Python 3.12.16. The installed diagnostics command and private file logging passed in the non-root AMD64 image. Hosted M00-005 verification awaits publication.
 
 ## Remaining verification tasks
 
@@ -37,6 +42,6 @@ The project owner on GitHub is `Stoyalo1`.
 - ARM64 Docker build and runtime verification.
 - First scheduled Dependabot checks.
 
-## Preliminary work only
+## Foundation scope
 
-Existing CLI, package metadata, smoke tests and CI configuration are preliminary foundation work for M00-002/M00-003. They do not indicate completion of backup or restore implementation.
+The development environment, hooks, CI and Docker deployment support foundation work. Backup, restore, database and Telegram integration are deferred. Use the software with disposable test data.

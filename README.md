@@ -11,7 +11,7 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## Status
 
-The foundation is version **0.0.1**. M00-004 packages the CLI for Docker and Docker Compose. Backup, restore and remote transfer remain deferred.
+The foundation is version **0.0.1**. It includes a Docker-packaged CLI, logging and shareable diagnostics. Backup, restore and remote transfer remain deferred.
 
 ## License
 
@@ -41,6 +41,10 @@ uv run telega-backup --version
 ```
 
 The complete developer workflow, dependency updates and validation sequence are documented in [`docs/development.md`](docs/development.md).
+
+## Diagnostics
+
+Run `uv run --locked telega-backup diagnostics` for a human-readable report or add `--json` for structured output. [Logging and diagnostics guide](docs/diagnostics.md)
 
 ## Validation
 
