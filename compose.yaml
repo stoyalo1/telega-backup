@@ -38,8 +38,11 @@ services:
     environment:
       TELEGA_TELEGRAM_ENDPOINT: http://telegram-bot-api-internal:8081
       TELEGA_TELEGRAM_TIMEOUT: ${TELEGA_TELEGRAM_TIMEOUT:-900}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_CHAT_ID_FILE: ${TELEGRAM_CHAT_ID_FILE:-}
       TELEGA_TELEGRAM_CHAT_ID: ${TELEGA_TELEGRAM_CHAT_ID:-}
-      TELEGA_TELEGRAM_TOKEN_FILE: /run/secrets/telegram-bot-token
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram-bot-token
+      TELEGA_TELEGRAM_SECRET_CONFLICT: "${TELEGRAM_BOT_TOKEN:+1}"
       TELEGA_TELEGRAM_CACHE_DIR: /telegram/documents
       TELEGA_TELEGRAM_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777"]
@@ -63,6 +66,7 @@ services:
         gw_priority: 1
     secrets: [telegram-api-id, telegram-api-hash, telegram-bot-token]
     environment:
+      TELEGA_TELEGRAM_SECRET_CONFLICT: "${TELEGRAM_API_ID:+1}${TELEGRAM_API_HASH:+1}${TELEGRAM_BOT_TOKEN:+1}"
       TELEGRAM_BOT_API_BIND_HOST: telegram-bot-api-internal
       TELEGRAM_BOT_API_WORK_DIR: ${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
       TELEGRAM_BOT_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}

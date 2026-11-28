@@ -62,6 +62,8 @@ class RollingTarget(Protocol):
 
     An independent session must retrieve from the destination, through a
     path that cannot substitute the upload buffer or uploader's cache.
+    A combined writer and reader may supply a separate verification_origin and
+    a verification_committed hook for cleanup after the durable receipt.
     """
 
     @property
@@ -600,8 +602,13 @@ def _verify_and_release(
         for chunk in _checked_bytes(chunks, reference.spec.integrity, cancelled):
             if update is not None:
                 update(chunk)
-    verified = record.verified(reference, target.origin)
+    verified = record.verified(
+        reference, getattr(target, "verification_origin", target.origin)
+    )
     journal.set_part(verified)
+    committed = getattr(target, "verification_committed", None)
+    if committed is not None:
+        committed(record.item, cancelled)
     if record.item.metadata is not None or verified.released:
         return verified
     _release_part(

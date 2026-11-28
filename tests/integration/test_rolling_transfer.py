@@ -1,6 +1,7 @@
 """Exercise rolling capture, durable transfer and recovery from provider bytes."""
 
 import errno
+import json
 import os
 import random
 import selectors
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock
@@ -658,6 +659,74 @@ def test_telegram_stops_before_overrunning_retained_staging(
                 storage=_storage(),
             )
     assert cold.calls["sendDocument"] == 0
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_two_bot_rolling_shares_neither_cache_nor_verification_origin(
+    trial: Trial, synthetic_source: Path, tmp_path: Path, corrupt: bool
+) -> None:
+    workspace = _private(tmp_path / "two-bot")
+    draft = _telegram_draft(trial, synthetic_source)
+    recipient = _run("age-keygen", "-y", trial.recovery).decode().strip()
+    provider = trial.provider()
+    origin = uuid4()
+    cleaned = []
+
+    class Verifier:
+        bot_id = BOT_ID + 1
+        chat_id = CHAT_ID
+        protected_directories = ()
+
+        @property
+        def origin(self):
+            return origin
+
+        @contextmanager
+        def read(self, spec, location, cancelled):
+            assert location.bot_id == BOT_ID
+            stored = trial.server.remote[location.file_id]
+            assert stored.number == location.message_id
+            payload = b"x" * len(stored.content) if corrupt else stored.content
+            yield iter((payload,))
+
+        def release_verified(self, spec, cancelled):
+            (path,) = workspace.glob(f"*/objects/{spec.object_id}.json")
+            durable = json.loads(path.read_text())
+            assert durable["state"] == RollingObjectState.VERIFIED.value
+            assert durable["verification_origin"] == str(origin)
+            cleaned.append(spec.object_id)
+
+    with telegram_rolling_upload(
+        provider, draft.identity, verifier=Verifier()
+    ) as target:
+        expectation = (
+            pytest.raises(IntegrityError, match="SHA-256") if corrupt else nullcontext()
+        )
+        with expectation:
+            capture_rolling_snapshot(
+                draft,
+                workspace,
+                target,
+                recipients=(recipient,),
+                signing_key=trial.signing,
+                signing_public_key=trial.public,
+                policy=RollingPolicy(part_size=8192, maximum_parts=3),
+                storage=_storage(),
+            )
+    head, records = inspect_rolling_transfer(workspace, draft.identity)
+    assert head.upload_origin != origin
+    assert not trial.server.requested_files
+    if corrupt:
+        assert head.phase is RollingPhase.ABANDONED
+        assert not cleaned
+        assert all(not item.released for item in records)
+        assert list(workspace.rglob("*.part"))
+    else:
+        assert head.phase is RollingPhase.PUBLISHED
+        assert sum(item.item.metadata is None for item in records) > 3
+        assert all(item.verification_origin == origin for item in records)
+        assert set(cleaned) == {item.item.spec.object_id for item in records}
+        assert not list(workspace.rglob("*.part"))
 
 
 _PAUSE_AFTER_STORE = """

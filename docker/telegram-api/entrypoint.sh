@@ -1,4 +1,5 @@
 #!/bin/sh
+set +x
 set -eu
 umask 077
 
@@ -13,12 +14,40 @@ case "${1:-serve}" in
     *) fail 'Invalid Telegram API launcher command.' ;;
 esac
 
-TELEGRAM_API_ID=$(cat /run/secrets/telegram-api-id 2>/dev/null) ||
-    fail 'The Telegram API ID file is unreadable.'
-TELEGRAM_API_HASH=$(cat /run/secrets/telegram-api-hash 2>/dev/null) ||
-    fail 'The Telegram API hash file is unreadable.'
-bot_token=$(cat /run/secrets/telegram-bot-token 2>/dev/null) ||
-    fail 'The Telegram bot token file is unreadable.'
+if [ -n "${TELEGA_TELEGRAM_SECRET_CONFLICT:-}" ]; then
+    fail 'Select one Telegram secret source using Docker secrets.'
+fi
+
+read_secret() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    mode=$(stat -c '%a' "$1" 2>/dev/null) || return 1
+    case "$mode" in
+        *[04]0) ;;
+        *) return 1 ;;
+    esac
+    size=$(stat -c '%s' "$1" 2>/dev/null) || return 1
+    [ "$size" -gt 0 ] && [ "$size" -le 160 ] || return 1
+    head -c 161 "$1" 2>/dev/null
+}
+
+secret_value() {
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        [ -z "$2" ] || fail 'Select one source for each Telegram credential.'
+        read_secret "$1" || fail "$3"
+    elif [ -n "$2" ]; then
+        printf '%s' "$2"
+    else
+        fail "$3"
+    fi
+}
+
+TELEGRAM_API_ID=$(secret_value /run/secrets/telegram-api-id "${TELEGRAM_API_ID:-}" \
+    'The Telegram API ID requires a private regular secret file or an environment value.') || exit 1
+TELEGRAM_API_HASH=$(secret_value /run/secrets/telegram-api-hash "${TELEGRAM_API_HASH:-}" \
+    'The Telegram API hash requires a private regular secret file or an environment value.') || exit 1
+bot_token=$(secret_value /run/secrets/telegram-bot-token "${TELEGRAM_BOT_TOKEN:-}" \
+    'The Telegram bot token requires a private regular secret file or an environment value.') || exit 1
+unset TELEGRAM_BOT_TOKEN
 case "$TELEGRAM_API_ID" in
     ''|0*|*[!0-9]*) fail 'Invalid Telegram API ID.' ;;
 esac

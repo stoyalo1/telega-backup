@@ -1,12 +1,13 @@
-"""Telegram rolling uploads with sequential cold verification and catalog commit."""
+"""Telegram rolling uploads with independent verification and catalog commit."""
 
 import os
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from typing import Protocol
 from uuid import UUID
 
 from .catalog import CatalogObject, CatalogVerification, TelegramLocation
@@ -26,6 +27,7 @@ from .storage_provider import (
     IntegrityError,
     ObjectId,
     ObjectNotFound,
+    ObjectSpec,
     SnapshotEnvelope,
     TransferCancelled,
     TransferUncertain,
@@ -54,22 +56,65 @@ from .telegram_storage import (
 )
 
 
+class TelegramRollingVerifier(Protocol):
+    """A separate Telegram bot with independent state and document retrieval."""
+
+    @property
+    def bot_id(self) -> int: ...
+
+    @property
+    def chat_id(self) -> int: ...
+
+    @property
+    def origin(self) -> UUID: ...
+
+    @property
+    def protected_directories(self) -> tuple[int, ...]: ...
+
+    def read(
+        self,
+        spec: ObjectSpec,
+        location: TelegramLocation,
+        cancelled: CancellationCheck | None,
+    ) -> AbstractContextManager[Iterator[bytes]]: ...
+
+    def release_verified(
+        self, spec: ObjectSpec, cancelled: CancellationCheck | None
+    ) -> None: ...
+
+
 @contextmanager
 def telegram_rolling_upload(
     provider: TelegramStorageProvider,
     identity: SnapshotIdentity,
     *,
+    verifier: TelegramRollingVerifier | None = None,
     cancelled: CancellationCheck | None = None,
 ) -> Iterator["_TelegramRollingTarget"]:
-    """Use the normal approved Bot API cache for uploads and retain local parts."""
+    """Upload through the approved Bot API and optionally verify through another bot."""
     with (
         _provider_failures(),
         provider._reserve_identity(identity),
         _directory(provider._cache) as cache,
     ):
         origin = _cache_id(cache)
+        if verifier is not None:
+            settings = provider._api.settings
+            if (
+                verifier.origin == origin
+                or verifier.chat_id != settings.chat_id
+                or verifier.bot_id == settings.bot_id
+            ):
+                raise IntegrityError(
+                    "Rolling verification requires a distinct bot and cache in the approved channel."
+                )
+            for directory in verifier.protected_directories:
+                _exclude_cache(cache, directory)
+                _exclude_cache(directory, cache)
         provider._api.validate_destination(cancelled)
-        yield _TelegramRollingTarget(provider, cache, identity, origin)
+        yield _TelegramRollingTarget(
+            provider, cache, identity, origin, verifier=verifier
+        )
 
 
 @contextmanager
@@ -114,13 +159,17 @@ class _TelegramRollingTarget:
         origin: UUID,
         *,
         readback_of: UUID | None = None,
+        verifier: TelegramRollingVerifier | None = None,
     ) -> None:
         self.identity = identity
         self.origin = origin
-        self.protected_directories = (cache,)
+        self.protected_directories = (
+            (cache, *verifier.protected_directories) if verifier else (cache,)
+        )
         self._provider = provider
         self._cache = cache
         self._readback_of = readback_of
+        self._verifier = verifier
         self._retrieved: dict[ObjectId, TelegramObjectReceipt] = {}
         self._evidence: TelegramRemoteVerification | None = None
         self._lock = Lock()
@@ -128,7 +177,11 @@ class _TelegramRollingTarget:
 
     @property
     def independently_readable(self) -> bool:
-        return self._readback_of is not None
+        return self._readback_of is not None or self._verifier is not None
+
+    @property
+    def verification_origin(self) -> UUID:
+        return self._verifier.origin if self._verifier else self.origin
 
     def put(
         self,
@@ -136,7 +189,7 @@ class _TelegramRollingTarget:
         chunks: Callable[[], Iterator[bytes]],
         cancelled: CancellationCheck | None,
     ) -> CatalogObject:
-        if self.independently_readable:
+        if self._readback_of is not None:
             raise UploadRejected(
                 "Use the original upload session to send rolling documents."
             )
@@ -186,7 +239,8 @@ class _TelegramRollingTarget:
         upload_origin: UUID,
         cancelled: CancellationCheck | None,
     ) -> Iterator[Iterator[bytes]]:
-        if self._readback_of != upload_origin or self.origin == upload_origin:
+        expected = self.origin if self._verifier else self._readback_of
+        if expected != upload_origin or self.verification_origin == upload_origin:
             raise IntegrityError(
                 "The Telegram upload cache cannot verify rolling data."
             )
@@ -209,7 +263,13 @@ class _TelegramRollingTarget:
             ),
             TelegramVerification.INDEPENDENT,
         )
-        with closing(self._provider._read(self._cache, record, cancelled)) as stored:
+        self._provider._check_reference(record)
+        reader = (
+            self._verifier.read(item.spec, location, cancelled)
+            if self._verifier
+            else closing(self._provider._read(self._cache, record, cancelled))
+        )
+        with reader as stored:
             consumed = False
 
             def chunks() -> Iterator[bytes]:
@@ -224,6 +284,12 @@ class _TelegramRollingTarget:
                 )
         self._retrieved[item.spec.object_id] = record
 
+    def verification_committed(
+        self, item: RollingObject, cancelled: CancellationCheck | None
+    ) -> None:
+        if self._verifier is not None:
+            self._verifier.release_verified(item.spec, cancelled)
+
     def publish(
         self,
         index: TransportIndex,
@@ -232,9 +298,11 @@ class _TelegramRollingTarget:
         upload_origin: UUID,
         cancelled: CancellationCheck | None,
     ) -> None:
+        expected = self.origin if self._verifier else self._readback_of
         if (
             not self.independently_readable
-            or upload_origin != self._readback_of
+            or upload_origin != expected
+            or self.verification_origin == upload_origin
             or index.identity != self.identity
         ):
             raise IntegrityError(
@@ -266,7 +334,7 @@ class _TelegramRollingTarget:
             existing = provider._published.get(self.identity)
             if (
                 (existing is not None and existing != receipt)
-                or self.identity in provider._active
+                or (self.identity in provider._active and self._verifier is None)
                 or self.identity in provider._uncertain
             ):
                 raise AlreadyExists(
@@ -277,7 +345,7 @@ class _TelegramRollingTarget:
         self._evidence = TelegramRemoteVerification(
             self.identity,
             upload_origin,
-            self.origin,
+            self.verification_origin,
             datetime.now(UTC),
             tuple(item.object for item in verified),
         )

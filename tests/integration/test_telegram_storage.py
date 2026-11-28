@@ -875,3 +875,95 @@ def test_credential_settings_and_endpoint_never_render_secrets(tmp_path: Path) -
     credentials.chmod(0o644)
     with pytest.raises(TelegramDestinationError, match="private"):
         TelegramAPISettings.from_environment(values)
+
+
+def test_telegram_settings_accept_standard_values_and_protected_files(
+    tmp_path: Path,
+) -> None:
+    token_file = tmp_path / "bot-token"
+    chat_file = tmp_path / "chat-id"
+    token_file.write_text(MOCK_TOKEN + "\n")
+    chat_file.write_text(f"{CHAT_ID}\n")
+    token_file.chmod(0o640)
+    chat_file.chmod(0o400)
+    base = {"TELEGA_TELEGRAM_ENDPOINT": MOCK_URL}
+    files = {
+        **base,
+        "TELEGRAM_BOT_TOKEN_FILE": str(token_file),
+        "TELEGA_TELEGRAM_TOKEN_FILE": str(token_file),
+        "TELEGRAM_CHAT_ID_FILE": str(chat_file),
+    }
+    direct = {
+        **base,
+        "TELEGRAM_BOT_TOKEN": MOCK_TOKEN,
+        "TELEGRAM_CHAT_ID": str(CHAT_ID),
+        "TELEGA_TELEGRAM_CHAT_ID": str(CHAT_ID),
+    }
+    settings = TelegramAPISettings.from_environment(files)
+    assert settings == TelegramAPISettings.from_environment(direct)
+    assert settings.bot_token == MOCK_TOKEN and settings.chat_id == CHAT_ID
+    assert MOCK_TOKEN not in repr(settings) and str(CHAT_ID) not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"TELEGRAM_BOT_TOKEN_FILE": "private-token-path"},
+        {"TELEGRAM_CHAT_ID_FILE": "private-chat-path"},
+        {"TELEGA_TELEGRAM_CHAT_ID": str(CHAT_ID + 1)},
+        {"TELEGA_TELEGRAM_SECRET_CONFLICT": "1"},
+    ],
+)
+def test_telegram_settings_reject_ambiguous_sources(
+    conflict: dict[str, str],
+) -> None:
+    values = {
+        "TELEGA_TELEGRAM_ENDPOINT": MOCK_URL,
+        "TELEGRAM_BOT_TOKEN": MOCK_TOKEN,
+        "TELEGRAM_CHAT_ID": str(CHAT_ID),
+        **conflict,
+    }
+    with pytest.raises(TelegramDestinationError, match="source|Conflicting") as error:
+        TelegramAPISettings.from_environment(values)
+    for private in (MOCK_TOKEN, str(CHAT_ID), *conflict.values()):
+        assert private not in str(error.value)
+
+
+def test_telegram_settings_reject_conflicting_file_aliases() -> None:
+    values = {
+        "TELEGA_TELEGRAM_ENDPOINT": MOCK_URL,
+        "TELEGRAM_CHAT_ID": str(CHAT_ID),
+        "TELEGRAM_BOT_TOKEN_FILE": "private-token-path",
+        "TELEGA_TELEGRAM_TOKEN_FILE": "different-private-token-path",
+    }
+    with pytest.raises(
+        TelegramDestinationError, match="Conflicting definitions"
+    ) as err:
+        TelegramAPISettings.from_environment(values)
+    assert "private-token-path" not in str(err.value)
+
+
+@pytest.mark.parametrize("unsafe", ["group-writable", "symlink", "oversized"])
+def test_telegram_settings_require_a_protected_channel_file(
+    tmp_path: Path, unsafe: str
+) -> None:
+    chat_file = tmp_path / "private-chat-file"
+    chat_file.write_text(f"{CHAT_ID}\n")
+    chat_file.chmod(0o600)
+    if unsafe == "group-writable":
+        chat_file.chmod(0o660)
+    elif unsafe == "symlink":
+        link = tmp_path / "linked-private-file"
+        link.symlink_to(chat_file)
+        chat_file = link
+    else:
+        chat_file.write_text("1" * 161)
+    with pytest.raises(TelegramDestinationError, match="private regular") as error:
+        TelegramAPISettings.from_environment(
+            {
+                "TELEGA_TELEGRAM_ENDPOINT": MOCK_URL,
+                "TELEGRAM_BOT_TOKEN": MOCK_TOKEN,
+                "TELEGRAM_CHAT_ID_FILE": str(chat_file),
+            }
+        )
+    assert str(chat_file) not in str(error.value)

@@ -176,16 +176,42 @@ class TelegramAPISettings:
 
     @classmethod
     def from_environment(cls, environment: Mapping[str, str]) -> "TelegramAPISettings":
+        if environment.get("TELEGA_TELEGRAM_SECRET_CONFLICT"):
+            raise TelegramDestinationError("Select one Telegram secret source.")
+        chat_value = _setting_alias(
+            environment, "TELEGRAM_CHAT_ID", "TELEGA_TELEGRAM_CHAT_ID"
+        )
+        chat_file = environment.get("TELEGRAM_CHAT_ID_FILE")
+        token_file = _setting_alias(
+            environment, "TELEGRAM_BOT_TOKEN_FILE", "TELEGA_TELEGRAM_TOKEN_FILE"
+        )
+        bot_token = environment.get("TELEGRAM_BOT_TOKEN")
+        if (chat_value and chat_file) or (bot_token and token_file):
+            raise TelegramDestinationError(
+                "Select one source for each Telegram setting."
+            )
+        if chat_file:
+            chat_value = _read_private_setting(Path(chat_file), "channel ID")
+        if token_file:
+            bot_token = _read_private_setting(Path(token_file), "bot credential")
         try:
-            chat_id = int(environment["TELEGA_TELEGRAM_CHAT_ID"])
-            token_file = Path(environment["TELEGA_TELEGRAM_TOKEN_FILE"])
+            if not chat_value or not bot_token:
+                raise ValueError
+            chat_id = int(chat_value)
             endpoint = environment["TELEGA_TELEGRAM_ENDPOINT"]
             timeout = float(environment.get("TELEGA_TELEGRAM_TIMEOUT", "900"))
         except (KeyError, ValueError):
             raise TelegramDestinationError(
-                "Configure the local API endpoint, channel ID and bot credential file."
+                "Configure the local API endpoint, channel ID and bot credential."
             ) from None
-        return cls(endpoint, chat_id, _read_token(token_file), timeout=timeout)
+        return cls(endpoint, chat_id, bot_token, timeout=timeout)
+
+
+def _setting_alias(environment: Mapping[str, str], name: str, alias: str) -> str | None:
+    value, legacy = environment.get(name), environment.get(alias)
+    if value and legacy and value != legacy:
+        raise TelegramDestinationError(f"Conflicting definitions for {name}.")
+    return value or legacy
 
 
 def _endpoint(value: str) -> tuple[str, int]:
@@ -226,21 +252,24 @@ def _private_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     )
 
 
-def _read_token(path: Path) -> str:
+def _read_private_setting(path: Path, setting: str) -> str:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as file:
             attributes = os.fstat(file.fileno())
             if (
                 not stat.S_ISREG(attributes.st_mode)
-                or attributes.st_mode & 0o007
+                or attributes.st_mode & 0o037
                 or not 0 < attributes.st_size <= 160
             ):
                 raise ValueError
-            return file.read(160).decode("ascii").strip("\r\n")
+            data = file.read(161)
+            if not 0 < len(data) <= 160:
+                raise ValueError
+            return data.decode("ascii").strip("\r\n")
     except (OSError, ValueError):
         raise TelegramDestinationError(
-            "The bot credential file must be a readable private regular file."
+            f"The {setting} file must be a readable private regular file."
         ) from None
 
 

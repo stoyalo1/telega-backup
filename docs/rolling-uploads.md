@@ -15,7 +15,7 @@ Rolling capture streams GNU TAR through Zstandard and age into bounded ciphertex
 
 Use a durable owner-only workspace outside the source and provider data. A shared staging directory and an allocated staging limit can bound total managed usage across captures. A single capture's limits include its retained files. Abandoned captures and their durable journal records can accumulate. The local provider needs storage for the full destination snapshot, including unpublished objects. It writes these directly into a private incoming directory that becomes the standard version 1 directory at publication.
 
-If a target cannot verify readback yet, the app retains its ciphertext parts. It seals the snapshot if the capture fits within the configured limits. If opening another part would exceed a limit, it aborts the capture and preserves the outstanding data. [Telegram verification and storage](telegram-storage.md#rolling-uploads)
+If a target cannot verify readback yet, the app retains its ciphertext parts. It seals the snapshot if the capture fits within the configured limits. If opening another part would exceed a limit, it aborts the capture and preserves the outstanding data. With a dedicated native Telegram verifier, verified parts are released during capture and the upload can span multiple windows. [Telegram verification and storage](telegram-storage.md#rolling-uploads)
 
 ## Journal and reconciliation
 

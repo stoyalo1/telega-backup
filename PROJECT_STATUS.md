@@ -95,6 +95,12 @@ The project owner on GitHub is `Stoyalo1`.
 
 - The small and full-part live Telegram drills passed on AMD64. The full-part drill sent one encrypted part of exactly 1,900,000,000 bytes. After sequential handover it verified six objects from a fresh cache, released the verified parts and published a signed catalog. A fresh application instance matched the original digests for full and selective recovery. [Owner runbook](docs/telegram-live-test.md)
 - The Bot API finalizes downloads within one files mount and exposes only the document subdirectory to clients. Bounded rolling cold verification remains open. [Verification design](docs/telegram-verification-design.md)
+- Published. The pytest import correction passed both hosted Python jobs and the secret scan. [CI run #18](https://github.com/stoyalo1/telega-backup/actions/runs/46181798408)
+
+## M02-006
+
+- A read-only verifier bot received its own file reference in the private test channel. The optional TDLib reader then verified eight encrypted parts through a three-part application window, released each cache copy after durable verification, and supported signed catalog recovery from a fresh application and API cache. [Verifier design](docs/telegram-verification-design.md)
+- The protected-outbox experiment measured the HTTP spool reduction for equal-size small uploads. The deployment uses protected file-backed credentials and keeps multipart as the default. [Telegram storage](docs/telegram-storage.md)
 
 ## Remaining verification tasks
 
