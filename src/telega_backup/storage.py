@@ -35,6 +35,7 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 class StagingLayout(StrEnum):
     SNAPSHOT = "snapshot"
     RECOVERY = "recovery"
+    ROLLING = "rolling"
 
 
 @dataclass(frozen=True)
@@ -159,15 +160,16 @@ class StorageManager:
                     failure = error
                     raise
                 finally:
-                    try:
-                        with _lock(root):
-                            _delete_job(root, job_fd, name)
-                    except (OSError, ArchiveError):
-                        if failure is None:
-                            raise
-                        failure.add_note(
-                            "The staging job was preserved for safe inspection."
-                        )
+                    if layout is not StagingLayout.ROLLING or job._published:
+                        try:
+                            with _lock(root):
+                                _delete_job(root, job_fd, name)
+                        except (OSError, ArchiveError):
+                            if failure is None:
+                                raise
+                            failure.add_note(
+                                "The staging job was preserved for safe inspection."
+                            )
         except OSError as error:
             detail = error.strerror or "Filesystem failure"
             failure_type = (
@@ -243,7 +245,9 @@ class StorageManager:
                         report.active_jobs += 1
                         continue
                     report.abandoned_jobs += 1
-                    if cleanup:
+                    if cleanup and layout is StagingLayout.ROLLING:
+                        report.refused_jobs += 1
+                    elif cleanup:
                         try:
                             _delete_job(root, job, name)
                         except (OSError, ArchiveError):
@@ -277,6 +281,7 @@ class StorageJob:
         self._parent = parent
         self._output = output
         self._layout = layout
+        self._published = False
         self.path = _fd_path(directory) / _PAYLOAD
         self.staging_name = name
         self.staging_fd = root
@@ -285,6 +290,9 @@ class StorageJob:
     def preflight(self, incoming: int = 0) -> None:
         with _lock(self._root):
             self._check(incoming)
+
+    def sync_staging(self) -> None:
+        os.fsync(self._directory)
 
     def _check(self, incoming: int) -> None:
         check_space(self._directory, incoming, minimum=self.policy.minimum_free_bytes)
@@ -333,6 +341,7 @@ class StorageJob:
                     )
             rename_noreplace(self._directory, _PAYLOAD, self._parent, self._output.name)
         sync_published(self._parent, self._directory)
+        self._published = True
 
 
 def sync_published(parent: int, source_parent: int | None = None) -> None:
@@ -463,8 +472,8 @@ def _marker(
 ) -> bytes:
     parent, job = os.fstat(root), os.fstat(entry)
     marker = f"telega-backup staging v1\n{parent.st_dev}:{parent.st_ino}:{job.st_dev}:{job.st_ino}\n"
-    if layout is StagingLayout.RECOVERY:
-        marker += "recovery\n"
+    if layout is not StagingLayout.SNAPSHOT:
+        marker += f"{layout.value}\n"
     return marker.encode()
 
 

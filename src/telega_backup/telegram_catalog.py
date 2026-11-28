@@ -368,6 +368,7 @@ class TelegramCatalogWriter:
         pin: bool = False,
         remote_verification: TelegramRemoteVerification | None = None,
         cancelled: CancellationCheck | None = None,
+        _before_upload: Callable[[], None] | None = None,
     ) -> CatalogPublication:
         catalog = self._catalog
         provider = catalog._provider
@@ -426,7 +427,9 @@ class TelegramCatalogWriter:
                 signed = sign_catalog(
                     successor, signing_key, public_key, cancelled=cancelled
                 )
-                return self._publish_package(journal, cache, signed, pin, cancelled)
+                return self._publish_package(
+                    journal, cache, signed, pin, cancelled, before_upload=_before_upload
+                )
 
     def reconcile(
         self,
@@ -525,6 +528,8 @@ class TelegramCatalogWriter:
         signed: SignedCatalog,
         pin: bool,
         cancelled: CancellationCheck | None,
+        *,
+        before_upload: Callable[[], None] | None = None,
     ) -> CatalogPublication:
         catalog = self._catalog
         provider = catalog._provider
@@ -544,6 +549,12 @@ class TelegramCatalogWriter:
 
         _check_transfer_cancelled(cancelled)
         journal.start(intent)
+        if before_upload is not None:
+            try:
+                before_upload()
+            except BaseException:
+                journal.clear(intent)
+                raise
         try:
             message, file = provider._api.send_document(
                 spec, chunks, cancelled, catalog=True

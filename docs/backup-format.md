@@ -111,6 +111,8 @@ The transport index allowlists the fields above. Source paths, application names
 
 Remote discovery uses a separate signed catalog. Its transport locators and recorded upload times do not change the version 1 snapshot layout or signatures. Authenticate the catalog with independently trusted keys, then verify the original snapshot before recovery. The catalog's readable metadata includes opaque identifiers, object sizes, digests and provider references. [Remote catalog format](remote-catalog.md#format-and-limits)
 
+Rolling capture can submit ciphertext parts provisionally before creating the signed index. After capture succeeds, the publisher submits the encrypted manifest, index and signature, verifies the complete signed object set and ordered digests, and then publishes the snapshot. The local sealed workspace may contain only metadata after eligible parts are released. Portable export or manual recovery uses the complete version 1 snapshot from the provider. [Rolling publication](rolling-uploads.md)
+
 ## Integrity and authenticity
 
 Minisign signs the exact finalized bytes of `transport.json` in a detached `transport.json.minisig`. The verifier uses public keys provisioned separately from the snapshot and verifies those exact bytes before decoding the index. `signing_key_id` is the lowercase SHA-256 of the decoded Minisign public key record. The verifier matches it to the key that verified the signature. Keep previously trusted public keys available for older snapshots. [Minisign usage](https://jedisct1.github.io/minisign/)

@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 from uuid import uuid4
 
 from .archive import (
@@ -50,7 +50,7 @@ from .manifests import (
 )
 from .signatures import _trusted_key
 from .snapshot import _METADATA_LIMIT, _finalize_snapshot
-from .storage import StorageJob, StorageManager
+from .storage import StagingLayout, StorageJob, StorageManager
 
 _MAX_PARTS = _METADATA_LIMIT // 256
 
@@ -63,6 +63,20 @@ class CompletedPart:
     archive_id: ArchiveId
     part: TransportPart
     path: Path
+
+
+class _RollingCapture(Protocol):
+    def protected_directories(self) -> tuple[int, ...]: ...
+
+    def start(self, job: StorageJob) -> None: ...
+
+    def reserve(self) -> None: ...
+
+    def ready(self, part: CompletedPart) -> None: ...
+
+    def drain(self) -> None: ...
+
+    def close(self) -> None: ...
 
 
 def capture_snapshot(
@@ -78,6 +92,7 @@ def capture_snapshot(
     secret_paths: Iterable[str | os.PathLike[str]] = (),
     on_part: Callable[[CompletedPart], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    _rolling: _RollingCapture | None = None,
 ) -> TransportIndex:
     """Capture one archive per draft component and atomically publish the snapshot.
 
@@ -118,11 +133,12 @@ def capture_snapshot(
             def check_locations(
                 destination: int, staging: int, root: int | None
             ) -> None:
+                protected = _rolling.protected_directories() if _rolling else ()
                 staging_locations = tuple(
-                    os.fstat(fd) for fd in (staging, root) if fd is not None
+                    os.fstat(fd) for fd in (staging, root, *protected) if fd is not None
                 )
                 for component_id, source in sources.items():
-                    _check_output_path(source, destination, staging, root)
+                    _check_output_path(source, destination, staging, root, *protected)
                     selected = (exclusions or {}).get(component_id, ())
                     if isinstance(selected, str):
                         selected = (selected,)
@@ -141,10 +157,22 @@ def capture_snapshot(
                 secrets.check()
 
             job = opened.enter_context(
-                manager.job(output, check_location=check_locations)
+                manager.job(
+                    output,
+                    check_location=check_locations,
+                    layout=StagingLayout.ROLLING
+                    if _rolling
+                    else StagingLayout.SNAPSHOT,
+                )
             )
-            job.preflight(sum(estimate for _, _, estimate in audits.values()))
+            if _rolling is None:
+                job.preflight(sum(estimate for _, _, estimate in audits.values()))
+            else:
+                opened.callback(_rolling.close)
+                _rolling.start(job)
             job.path.mkdir(mode=0o700)
+            if _rolling is not None:
+                job.sync_staging()
             root = opened.enter_context(_open_directory(job.path))
             component_records = []
             archives = []
@@ -159,6 +187,8 @@ def capture_snapshot(
                     )
                 _check_cancelled(cancelled)
                 secrets.check()
+                if _rolling is not None:
+                    _rolling.ready(part)
                 if on_part is not None:
                     on_part(part)
 
@@ -178,6 +208,7 @@ def capture_snapshot(
                     members,
                     ready,
                     cancelled,
+                    reserve=_rolling.reserve if _rolling else None,
                 )
                 component_records.append(record)
                 archives.append(archive)
@@ -189,6 +220,8 @@ def capture_snapshot(
                 ),
                 components=tuple(component_records),
             )
+            if _rolling is not None:
+                _rolling.drain()
             secrets.check()
             index = _finalize_snapshot(
                 job.path,
@@ -199,6 +232,7 @@ def capture_snapshot(
                 secrets.signing_key,
                 cancelled,
                 job=job,
+                verify_local_parts=_rolling is None,
             )
 
             def before_publish() -> None:
@@ -264,12 +298,17 @@ def _capture_component(
     members: int,
     ready: Callable[[CompletedPart], None],
     cancelled: Callable[[], bool] | None,
+    *,
+    reserve: Callable[[], None] | None,
 ) -> tuple[ComponentManifest, TransportArchive]:
     archive_id = ArchiveId(uuid4())
     name = str(component.component_id)
     os.mkdir(name, mode=0o700, dir_fd=root)
     with _child_directory(root, name) as parent:
         os.mkdir(str(archive_id), mode=0o700, dir_fd=parent)
+        if reserve is not None:
+            os.fsync(parent)
+            os.fsync(root)
         with (
             _child_directory(parent, str(archive_id)) as directory,
             ExitStack() as files,
@@ -277,11 +316,12 @@ def _capture_component(
             writer = _PartWriter(
                 files,
                 job,
-                _fd_path(directory),
+                directory,
                 component.component_id,
                 archive_id,
                 part_size,
                 ready,
+                reserve,
             )
             payload = _stream_encrypted(
                 _tar_command(tar, patterns, job.staging_name),
@@ -306,11 +346,12 @@ class _PartWriter:
         self,
         files: ExitStack,
         job: StorageJob,
-        directory: Path,
+        directory: int,
         component: ComponentId,
         archive: ArchiveId,
         limit: int | None,
         ready: Callable[[CompletedPart], None],
+        reserve: Callable[[], None] | None,
     ) -> None:
         self._file = files.enter_context(ExitStack())
         self._job = job
@@ -319,6 +360,7 @@ class _PartWriter:
         self._archive = archive
         self._limit = limit
         self._ready = ready
+        self._reserve = reserve
         self._parts: list[TransportPart] = []
         self._output: BinaryIO | None = None
         self._total = 0
@@ -328,8 +370,10 @@ class _PartWriter:
         remaining = memoryview(data)
         while remaining:
             if self._output is None:
+                if self._reserve is not None:
+                    self._reserve()
                 self._identifier = PartId(uuid4())
-                self._path = self._directory / _part_name(self._identifier)
+                self._path = _fd_path(self._directory) / _part_name(self._identifier)
                 self._output = self._file.enter_context(_new_file(self._path))
                 self._size = 0
                 self._part_digest = hashlib.sha256()
@@ -352,6 +396,9 @@ class _PartWriter:
         _sync_file(self._output)
         self._file.close()
         self._output = None
+        if self._reserve is not None:
+            # A durable transfer intent must not reference an unsynced directory entry.
+            os.fsync(self._directory)
         part = TransportPart(
             self._identifier,
             len(self._parts) + 1,

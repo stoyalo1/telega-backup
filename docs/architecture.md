@@ -29,6 +29,7 @@ telega-backup/
 - `telega_backup.storage_provider` defines opaque object references, transfer sessions and provider capabilities. `telega_backup.local_storage` publishes reference snapshots and `telega_backup.snapshot_transfer` transfers version 1 objects and prepares verified recovery payloads. [Provider design](storage-providers.md)
 - `telega_backup.telegram_storage` maps signed objects to bot-scoped document receipts. Its bounded HTTP client handles definite rejections and uncertain acknowledgements separately. [Telegram storage](telegram-storage.md)
 - `telega_backup.catalog` defines a provider-independent signed catalog, and `telega_backup.catalog_recovery` verifies it against portable trust and checkpoints. `telega_backup.telegram_catalog` discovers snapshots from pinned messages or known packages and uses the existing verified recovery stream. One cooperating writer journal per scope serializes and reconciles Telegram publication. [Remote catalog](remote-catalog.md)
+- `telega_backup.rolling` applies backpressure before the direct-to-parts writer opens another file. Its transfer journal persists intents, acknowledgements, independent readback and cleanup. The local rolling destination publishes the entire version 1 directory atomically. The Telegram destination uses a sequential cold verification phase before catalog publication. [Rolling uploads](rolling-uploads.md)
 
 ## Hybrid snapshots
 

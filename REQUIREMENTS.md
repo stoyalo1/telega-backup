@@ -20,6 +20,7 @@
 - Preserve exact signed snapshot objects across providers. Verify stored bytes before local publication. For immutable remote storage, catalog only complete acknowledgements and record the strength of the storage verification separately.
 - Transfer ciphertext only through approved storage destinations. Record acknowledgement and independent retrieval evidence separately, and preserve references needed to investigate uncertain transfers.
 - Recover remote discovery from signed catalog objects and independently held verification keys. Verify continuity to a trusted checkpoint when available and require an expected snapshot identity for recovery.
+- Bound rolling capture by part count and bytes. Persist upload intents, readback evidence and cleanup state. Release local encrypted parts only after independently retrieved bytes verify and the receipt is durable.
 
 ## Deferred engineering requirements
 

@@ -82,6 +82,13 @@ The project owner on GitHub is `Stoyalo1`.
 
 - A separately signed catalog supports pinned, explicit-reference and offline package discovery. A public-key configuration and independent checkpoint support recovery without the original application state. Catalog publication uses a single writer journal for crash and acknowledgement reconciliation. [Remote catalog](docs/remote-catalog.md)
 - Mocked Telegram tests verified generation changes, freshness checks and full and selective version 1 recovery. The non-root AMD64 runtime passed the offline catalog and recovery smoke. Live outbound connectivity, cold retrieval and recovery after loss of local state remain open. [Live verification](docs/remote-catalog.md#verification-still-required)
+- Published. Hosted CI passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46168887864)
+
+## M02-004
+
+- Rolling capture uses bounded encrypted staging, independent byte verification and durable reconciliation. Telegram uploads retain local ciphertext while waiting for a sequential cold reader. The catalog follows verification of the complete signed snapshot. [Rolling uploads](docs/rolling-uploads.md)
+- In the 512 MiB allocated-data local run, application staging including journals peaked at 19.7 MiB. Capture, transfer and verification ran at 42.3 MiB/s. Telegram cache and throughput need real measurements on an authorized test setup. [Telegram storage budgets](docs/telegram-storage.md#rolling-uploads)
+- The 201 targeted tests passed on Python 3.12.16. The offline non-root AMD64 image passed local and mocked Telegram catalog recovery after part release.
 - Local changes await project manager review.
 
 ## Remaining verification tasks

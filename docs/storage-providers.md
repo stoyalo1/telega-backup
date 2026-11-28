@@ -32,6 +32,8 @@ Upload progress reports object bytes and snapshot verification phases. Downloads
 
 The optional Telegram provider implements the same object interface with document uploads and caller-retained receipts. The independent catalog supports discovery after receipt loss. Cache verification remains distinct from independent remote retrieval. [Telegram storage](telegram-storage.md)
 
+The rolling target interface accepts provisional version 1 parts before the signed envelope exists. Independent readback controls local part release. The local target stores parts directly in a private incoming provider directory and makes the complete directory visible atomically. Telegram acknowledges uploads and retains application parts until a cold reader verifies them. The rolling workflow verifies the complete signed set before catalog publication. [Rolling upload interface](rolling-uploads.md)
+
 <a id="proposed-remote-catalog"></a>
 
 ## Remote catalog
@@ -50,4 +52,4 @@ A future database can cache job and object receipts. Keep the catalog and bootst
 | Object transfer | Job and logical object IDs, expected size and SHA-256, provider locator or resumable receipt when supported, transferred bytes, independently verified size and digest, phase and last error. |
 | Publication receipt | Snapshot identity, envelope digest, provider commit locator, catalog generation and checkpoint digest when applicable, publication result and verification time. |
 
-Store progress separately from integrity and completion. Persist the intent to publish before attempting it. Record completion only with durable publication evidence. After a crash at publication, reconcile the immutable identity and envelope digest against the provider before retrying. Resume only when a provider can establish what bytes it retained. Keep errors and receipts free of credentials and private identity contents. Version and migrate the eventual schema with Alembic when SQLite integration is assigned. Transfers currently use in-memory sessions and provider-visible files. The Telegram catalog keeps a separate durable writer journal.
+Store progress separately from integrity and completion. Persist the intent to publish before attempting it. Record completion only with durable publication evidence. After a crash at publication, reconcile the immutable identity and envelope digest against the provider before retrying. Resume only when a provider can establish what bytes it retained. Keep errors and receipts free of credentials and private identity contents. Version and migrate the eventual schema with Alembic when SQLite integration is assigned. Rolling captures currently use private versioned file journals. The Telegram catalog keeps a separate durable writer journal.

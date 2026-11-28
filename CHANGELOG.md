@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M02-004
+
+- Stream encrypted parts to local and Telegram targets through a bounded part window and configurable upload concurrency and rate.
+- Journal object attempts, exact receipts, independent verification, local cleanup and final publication. Reconcile lost replies using existing stored objects.
+- Seal the version 1 envelope after capture, verify the complete signed snapshot and publish the Telegram catalog last.
+
 ## 0.0.1 — M02-003
 
 - Add a bounded, append-only signed catalog and a portable public-key and checkpoint configuration for recovery.

@@ -148,10 +148,12 @@ def _finalize_snapshot(
     cancelled: Callable[[], bool] | None,
     *,
     job: StorageJob | None = None,
+    verify_local_parts: bool = True,
 ) -> TransportIndex:
     with _open_directory(staged) as fd:
-        for archive, archive_fd in _archive_directories(fd, transport, staged=True):
-            _verify_parts(archive_fd, archive, None, cancelled, job=job)
+        if verify_local_parts:
+            for archive, archive_fd in _archive_directories(fd, transport, staged=True):
+                _verify_parts(archive_fd, archive, None, cancelled, job=job)
         encrypted = _encrypt_manifest(snapshot, fd, recipients, cancelled, job)
         index = TransportIndex(
             snapshot.identity, transport, encrypted, signer.fingerprint

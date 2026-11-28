@@ -48,6 +48,8 @@ Run `uv run --locked pytest tests/integration/test_telegram_storage.py` for chan
 
 Run `uv run --locked pytest tests/integration/test_remote_catalog.py tests/integration/test_telegram_storage.py` for catalog changes. The catalog tests use actual age and Minisign with mocked Telegram responses. They exercise missing pins, package and checkpoint rejection, journal reconciliation, and full and selective recovery from a fresh provider using independently retained trust. Run the offline non-root AMD64 recovery smoke for changes to the installed catalog path. [Live verification](docs/remote-catalog.md#verification-still-required)
 
+Run `uv run --locked pytest tests/integration/test_rolling_transfer.py` for changes to part buffering, cleanup and the rolling journal. Fixtures block uploads at the count and byte limits, lose acknowledgements, corrupt or withhold readback, inject disk and signing failures, and kill a capture after an upload becomes durable. Check version 1 recovery after local part removal and verify the installed offline AMD64 workflow. Measure allocated application staging and process-tree memory on a real allocated synthetic fixture. Track Telegram server cache, spool and verification-volume usage separately during authorized live tests. [Rolling Telegram verification](docs/telegram-storage.md#rolling-uploads)
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

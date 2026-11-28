@@ -54,4 +54,8 @@ Transfer signed objects through the optional self-hosted Bot API, record object 
 
 ## M02-003 — Authenticated discovery and recovery bootstrap
 
-Publish signed catalog generations and discover them through the Telegram channel pin, a known locator or a saved package. Verify an independent checkpoint when available. Recover full or selected components after losing local transfer state. Live Telegram verification remains open. [Remote catalog](docs/remote-catalog.md)
+Publish signed catalog generations and discover them through the Telegram channel pin, a known locator or a saved package. Verify an independent checkpoint when available. Recover full or selected components after losing local transfer state. The published commit passed hosted CI. Live Telegram verification remains open. [Remote catalog](docs/remote-catalog.md)
+
+## M02-004 — Rolling uploads and durable progress
+
+Bound local part staging, journal attempts and readback, and release verified local parts. Verify the complete version 1 snapshot before catalog publication. Live Telegram handover, storage overhead and cache lifecycle still need verification. [Rolling uploads](docs/rolling-uploads.md)
