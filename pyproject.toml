@@ -35,7 +35,7 @@ version = {attr = "telega_backup._version.__version__"}
 where = ["src"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 addopts = "-ra"
 
