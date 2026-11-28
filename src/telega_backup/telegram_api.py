@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 from .storage_provider import (
     CancellationCheck,
+    ObjectNotFound,
     ObjectSpec,
     ProviderError,
     TransferUncertain,
@@ -202,11 +203,24 @@ class TelegramFile:
             )
 
 
+@dataclass(frozen=True, slots=True)
+class PinnedCatalogDocument:
+    object_id: UUID
+    message_id: int = field(repr=False)
+    file: TelegramFile
+
+
 class TelegramBotAPI:
     def __init__(self, settings: TelegramAPISettings) -> None:
         self.settings = settings
 
-    def validate_destination(self, cancelled: CancellationCheck | None = None) -> None:
+    def validate_destination(
+        self,
+        cancelled: CancellationCheck | None = None,
+        *,
+        posting: bool = True,
+        pinning: bool = False,
+    ) -> dict[str, object]:
         bot = self._json("getMe", {}, cancelled)
         if bot.get("is_bot") is not True or _integer(bot, "id") != self.settings.bot_id:
             raise TelegramDestinationError(
@@ -223,18 +237,88 @@ class TelegramBotAPI:
         if (
             _integer(user, "id") != self.settings.bot_id
             or user.get("is_bot") is not True
-            or member.get("status") != "administrator"
+            or member.get("status") not in ("administrator", "member", "creator")
+        ):
+            raise TelegramDestinationError(
+                "The approved bot must be a member of the private channel."
+            )
+        if posting and (
+            member.get("status") != "administrator"
             or member.get("can_post_messages") is not True
         ):
             raise TelegramDestinationError(
                 "The bot needs posting permission in the approved private channel."
             )
+        if pinning and (
+            member.get("status") != "administrator"
+            or member.get("can_edit_messages") is not True
+        ):
+            raise TelegramDestinationError(
+                "Automatic channel pinning requires explicit edit-messages permission."
+            )
+        return chat
+
+    def pinned_catalog(
+        self, cancelled: CancellationCheck | None = None
+    ) -> PinnedCatalogDocument:
+        chat = self.validate_destination(cancelled, posting=False)
+        value = chat.get("pinned_message")
+        if value is None:
+            raise ObjectNotFound("The private channel has no pinned catalog document.")
+        message = _object(value)
+        document = message.get("document")
+        if not isinstance(document, dict):
+            raise ObjectNotFound("The pinned message is not a catalog document.")
+        name = document.get("file_name")
+        if not isinstance(name, str) or not name.endswith(".catalog"):
+            raise ObjectNotFound("The pinned document is not a catalog package.")
+        self._check_chat(_object(message.get("chat")))
+        identifier = name.removesuffix(".catalog")
+        try:
+            object_id = UUID(identifier)
+        except ValueError:
+            raise TelegramProtocolError("Invalid pinned catalog filename.") from None
+        message_id = _integer(message, "message_id")
+        if (
+            object_id.version != 4
+            or str(object_id) != identifier
+            or not 0 < message_id <= _MAX_TELEGRAM_ID
+        ):
+            raise TelegramProtocolError(
+                "Invalid pinned catalog document or message identifier."
+            )
+        return PinnedCatalogDocument(object_id, message_id, _file(document))
+
+    def pin_catalog(
+        self, message_id: int, cancelled: CancellationCheck | None = None
+    ) -> None:
+        if type(message_id) is not int or not 0 < message_id <= _MAX_TELEGRAM_ID:
+            raise TelegramProtocolError("Invalid catalog message identifier.")
+        data = json.dumps(
+            {
+                "chat_id": self.settings.chat_id,
+                "message_id": message_id,
+                "disable_notification": True,
+            }
+        ).encode("ascii")
+        result = self._request(
+            "pinChatMessage",
+            lambda: (data,),
+            "application/json",
+            len(data),
+            cancelled,
+            upload=True,
+        )
+        if result is not True:
+            raise _uncertain()
 
     def send_document(
         self,
         spec: ObjectSpec,
         read: Callable[[], Iterable[bytes]],
         cancelled: CancellationCheck | None,
+        *,
+        catalog: bool = False,
     ) -> tuple[int, TelegramFile]:
         if (
             not isinstance(spec.object_id, UUID)
@@ -244,7 +328,8 @@ class TelegramBotAPI:
                 "Invalid Telegram upload object identity or size."
             )
         boundary = uuid4().hex
-        name = f"{spec.object_id}.bin"
+        suffix = "catalog" if catalog else "bin"
+        name = f"{spec.object_id}.{suffix}"
         start = (
             f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n'
             f"{self.settings.chat_id}\r\n"
@@ -268,12 +353,13 @@ class TelegramBotAPI:
             upload=True,
         )
         try:
-            self._check_chat(_object(result.get("chat")))
-            message_id = _integer(result, "message_id")
-            document = _object(result.get("document"))
+            message = _object(result)
+            self._check_chat(_object(message.get("chat")))
+            message_id = _integer(message, "message_id")
+            document = _object(message.get("document"))
             file = _file(document)
             if (
-                message_id <= 0
+                not 0 < message_id <= _MAX_TELEGRAM_ID
                 or file.size_bytes != spec.integrity.size_bytes
                 or document.get("file_name") != name
             ):
@@ -318,8 +404,10 @@ class TelegramBotAPI:
         self, method: str, args: dict[str, object], cancelled: CancellationCheck | None
     ) -> dict[str, object]:
         data = json.dumps(args).encode("ascii")
-        return self._request(
-            method, lambda: (data,), "application/json", len(data), cancelled
+        return _object(
+            self._request(
+                method, lambda: (data,), "application/json", len(data), cancelled
+            )
         )
 
     def _request(
@@ -331,7 +419,7 @@ class TelegramBotAPI:
         cancelled: CancellationCheck | None,
         *,
         upload: bool = False,
-    ) -> dict[str, object]:
+    ) -> object:
         for attempt in range(self.settings.maximum_attempts):
             _check_transfer_cancelled(cancelled)
             try:
@@ -360,7 +448,7 @@ class TelegramBotAPI:
         cancelled: CancellationCheck | None,
         *,
         upload: bool,
-    ) -> dict[str, object]:
+    ) -> object:
         connection = HTTPConnection(
             self.settings.host,
             self.settings.port,
@@ -411,15 +499,15 @@ class TelegramBotAPI:
                 connection.close()
 
 
-def _reply(status: int, body: bytes) -> dict[str, object]:
+def _reply(status: int, body: bytes) -> object:
     if not 0 < len(body) <= _MAX_JSON_BYTES:
         raise TelegramProtocolError("Telegram returned an invalid response size.")
     try:
         result = _object(json.loads(body, object_pairs_hook=_unique_fields))
     except (ValueError, RecursionError):
         raise TelegramProtocolError("Telegram returned invalid JSON.") from None
-    if status == 200 and result.get("ok") is True:
-        return _object(result.get("result"))
+    if status == 200 and result.get("ok") is True and "result" in result:
+        return result["result"]
     if (
         400 <= status <= 499
         and result.get("ok") is False

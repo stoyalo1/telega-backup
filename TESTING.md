@@ -46,6 +46,8 @@ Run `uv run --locked pytest tests/integration/test_storage_provider.py` for chan
 
 Run `uv run --locked pytest tests/integration/test_telegram_storage.py` for changes to the Telegram adapter. The suite mocks API responses and uses generated age ciphertext. It covers private destination checks, retry limits, ambiguous sends, cancellation, file-path protection, redaction, staging and cache limits, and cold-cache verification states. Validate the optional Compose profiles and pinned Bot API image offline. Live tests need separately authorized test credentials and a dedicated test channel.
 
+Run `uv run --locked pytest tests/integration/test_remote_catalog.py tests/integration/test_telegram_storage.py` for catalog changes. The catalog tests use actual age and Minisign with mocked Telegram responses. They exercise missing pins, package and checkpoint rejection, journal reconciliation, and full and selective recovery from a fresh provider using independently retained trust. Run the offline non-root AMD64 recovery smoke for changes to the installed catalog path. [Live verification](docs/remote-catalog.md#verification-still-required)
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

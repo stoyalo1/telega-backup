@@ -27,13 +27,26 @@ class _PublicKey:
     fingerprint: str
 
 
-def _trusted_key(path: str | os.PathLike[str]) -> _PublicKey:
+def _trusted_key(path: str | os.PathLike[str] | _PublicKey) -> _PublicKey:
+    if isinstance(path, _PublicKey):
+        parsed = _decode_public_key(path.encoded)
+        if parsed != path:
+            raise ArchiveError("Invalid Minisign public key fingerprint.")
+        return parsed
     with _regular_file(path, "trusted Minisign public key") as key:
         text = key.read(_MAX_KEY_BYTES + 1)
     if len(text) > _MAX_KEY_BYTES:
         raise ArchiveError("The trusted Minisign public key is too large.")
     try:
-        _, encoded = text.splitlines()
+        _, raw_key = text.splitlines()
+        encoded = raw_key.decode("ascii")
+    except ValueError:
+        raise ArchiveError("Invalid Minisign public key file.") from None
+    return _decode_public_key(encoded)
+
+
+def _decode_public_key(encoded: str) -> _PublicKey:
+    try:
         raw = base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error):
         raise ArchiveError("Invalid Minisign public key file.") from None
@@ -56,40 +69,64 @@ def _sign_index(
         else nullcontext(signing_key)
     )
     with opened as key:
-        attributes = os.fstat(key.fileno())
-        if (
-            attributes.st_uid != os.geteuid()
-            or stat.S_IMODE(attributes.st_mode) & 0o077
-        ):
-            raise ArchiveError(
-                "The Minisign signing key must be owned by the current user with owner-only permissions."
-            )
         with (
             _regular_file(index, "finalized transport index") as message,
             _new_file(signature) as signed,
-            ExitStack() as children,
         ):
-            pipeline = _Pipeline(children, cancelled)
-            pipeline.start(
-                "Minisign signing",
-                [
-                    _tool("minisign"),
-                    "-S",
-                    "-q",
-                    "-s",
-                    str(_fd_path(key.fileno())),
-                    "-m",
-                    str(_fd_path(message.fileno())),
-                    "-x",
-                    str(_fd_path(signed.fileno())),
-                    "-t",
-                    "Telega Backup transport index v1",
-                ],
-                stdout=subprocess.DEVNULL,
-                pass_fds=(key.fileno(), message.fileno(), signed.fileno()),
+            _sign_detached(
+                message, signed, key, "Telega Backup transport index v1", cancelled
             )
-            pipeline.wait()
             _sync_file(signed)
+
+
+def _sign_bytes(
+    data: bytes, signing_key: Path, comment: str, cancelled: Callable[[], bool] | None
+) -> bytes:
+    with (
+        _regular_file(signing_key, "Minisign signing key") as key,
+        _sealed_input(data) as message,
+        os.fdopen(
+            os.memfd_create("telega-backup-signature", os.MFD_CLOEXEC), "w+b"
+        ) as signature,
+    ):
+        _sign_detached(message, signature, key, comment, cancelled)
+        signature.seek(0)
+        return signature.read(MAX_SIGNATURE_BYTES + 1)
+
+
+def _sign_detached(
+    message: BinaryIO,
+    signed: BinaryIO,
+    key: BinaryIO,
+    comment: str,
+    cancelled: Callable[[], bool] | None,
+) -> None:
+    attributes = os.fstat(key.fileno())
+    if attributes.st_uid != os.geteuid() or stat.S_IMODE(attributes.st_mode) & 0o077:
+        raise ArchiveError(
+            "The Minisign signing key must be owned by the current user with owner-only permissions."
+        )
+    with ExitStack() as children:
+        pipeline = _Pipeline(children, cancelled)
+        pipeline.start(
+            "Minisign signing",
+            [
+                _tool("minisign"),
+                "-S",
+                "-q",
+                "-s",
+                str(_fd_path(key.fileno())),
+                "-m",
+                str(_fd_path(message.fileno())),
+                "-x",
+                str(_fd_path(signed.fileno())),
+                "-t",
+                comment,
+            ],
+            stdout=subprocess.DEVNULL,
+            pass_fds=(key.fileno(), message.fileno(), signed.fileno()),
+        )
+        pipeline.wait()
 
 
 def _verify_index_signature(

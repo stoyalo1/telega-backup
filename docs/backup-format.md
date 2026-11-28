@@ -109,6 +109,8 @@ An integrity record contains `size_bytes` and `sha256`. Each transport part cont
 
 The transport index allowlists the fields above. Source paths, application names, personal filenames, state, timestamps, group membership and dependencies belong in protected metadata or archive contents. Keep credentials out of manifests and examples. Transport sizes, part counts and opaque relationships remain visible. Providers can observe upload activity.
 
+Remote discovery uses a separate signed catalog. Its transport locators and recorded upload times do not change the version 1 snapshot layout or signatures. Authenticate the catalog with independently trusted keys, then verify the original snapshot before recovery. The catalog's readable metadata includes opaque identifiers, object sizes, digests and provider references. [Remote catalog format](remote-catalog.md#format-and-limits)
+
 ## Integrity and authenticity
 
 Minisign signs the exact finalized bytes of `transport.json` in a detached `transport.json.minisig`. The verifier uses public keys provisioned separately from the snapshot and verifies those exact bytes before decoding the index. `signing_key_id` is the lowercase SHA-256 of the decoded Minisign public key record. The verifier matches it to the key that verified the signature. Keep previously trusted public keys available for older snapshots. [Minisign usage](https://jedisct1.github.io/minisign/)
@@ -245,4 +247,4 @@ Capture streams bytes in fixed-size chunks, with additional GNU TAR memory for d
 
 - Version 1 readers reject malformed records and unsupported versions. They may ignore optional unknown fields. Additive fields must preserve existing recovery semantics. Use an explicit new version for incompatible fields or recovery semantics and retain support for published versions. The hybrid layout supersedes the unpublished backup-ID draft.
 - Future incremental and differential formats need explicit base identities and chain verification. Deduplication must preserve identity, integrity and recovery boundaries. Repository and server identity already give a scope for multiple servers. Additional providers can reuse the format.
-- A trusted catalog and freshness policy, privileged recovery and application quiescing remain open. [Archive engine review](architecture.md#m01-archive-engine-review)
+- Catalog checkpoint distribution and refresh are operator responsibilities. Privileged recovery and application quiescing remain open. [Recovery bootstrap](remote-catalog.md#emergency-recovery-kit) [Archive engine review](architecture.md#m01-archive-engine-review)

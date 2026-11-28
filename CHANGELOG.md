@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M02-003
+
+- Add a bounded, append-only signed catalog and a portable public-key and checkpoint configuration for recovery.
+- Discover Telegram catalogs through the private-channel pin, an explicit locator or a saved package. Journal catalog sends for crash and response-loss reconciliation.
+- Recover complete or selected components from original version 1 objects without the uploader's local state.
+
 ## 0.0.1 — M02-002
 
 - Add bounded Telegram document transfers, private-channel validation and typed upload outcomes.

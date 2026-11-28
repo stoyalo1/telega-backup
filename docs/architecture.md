@@ -28,6 +28,7 @@ telega-backup/
 - `telega_backup.portable_export` streams signed objects into an optional plain TAR and verifies a staged import using the original signature, signed IDs and checksums.
 - `telega_backup.storage_provider` defines opaque object references, transfer sessions and provider capabilities. `telega_backup.local_storage` publishes reference snapshots and `telega_backup.snapshot_transfer` transfers version 1 objects and prepares verified recovery payloads. [Provider design](storage-providers.md)
 - `telega_backup.telegram_storage` maps signed objects to bot-scoped document receipts. Its bounded HTTP client handles definite rejections and uncertain acknowledgements separately. [Telegram storage](telegram-storage.md)
+- `telega_backup.catalog` defines a provider-independent signed catalog, and `telega_backup.catalog_recovery` verifies it against portable trust and checkpoints. `telega_backup.telegram_catalog` discovers snapshots from pinned messages or known packages and uses the existing verified recovery stream. One cooperating writer journal per scope serializes and reconciles Telegram publication. [Remote catalog](remote-catalog.md)
 
 ## Hybrid snapshots
 
@@ -55,7 +56,7 @@ Under the tested non-root account, GNU TAR preserved regular and empty files, Un
 
 The archive engine and non-root container recovery ran on Linux AMD64. ARM64 build and runtime verification remain open. The engine needs Linux directory descriptors, sealed in-memory files and the managed staging primitives described above. The standalone file publishers also need hard links. Forced termination and synchronization faults were tested. Physical power-loss verification remains open. [Storage requirements](backup-format.md#managed-capture-and-staging)
 
-Signature verification needs separately provisioned trust keys. A compromised online key can sign forged data. A valid signature covers the authenticated bytes and can be replayed. Supply an independently trusted expected snapshot identity when the recovery point is known. Trusted catalog freshness and host-level signing protection remain deployment concerns. The supported M01 workflow uses disposable synthetic data. [Signing and recovery keys](recovery-keys.md#signing-keys-and-trust)
+Signature verification needs separately provisioned trust keys. A compromised online key can sign forged data. A valid signature covers the authenticated bytes and can be replayed. Supply an independently trusted expected snapshot identity when the recovery point is known. Remote recovery can verify catalog continuity against an independently retained checkpoint. Host-level signing protection and checkpoint distribution remain deployment responsibilities. The supported workflow uses disposable synthetic data. [Signing and recovery keys](recovery-keys.md#signing-keys-and-trust) [Recovery bootstrap](remote-catalog.md#emergency-recovery-kit)
 
 ## Deferred architecture
 

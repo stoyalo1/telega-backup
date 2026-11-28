@@ -336,7 +336,7 @@ def _verified_snapshot_files(
 def _authenticate_index(
     message: bytes,
     signature: bytes,
-    trusted_keys: Iterable[str | os.PathLike[str]],
+    trusted_keys: Iterable[str | os.PathLike[str] | _PublicKey],
     expected_identity: SnapshotIdentity | None,
     cancelled: Callable[[], bool] | None,
 ) -> TransportIndex:

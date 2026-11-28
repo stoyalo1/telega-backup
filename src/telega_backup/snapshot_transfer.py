@@ -24,7 +24,7 @@ from .errors import (
     StorageLimitExceeded,
 )
 from .manifests import ComponentId, SnapshotIdentity, TransportArchive, TransportIndex
-from .signatures import MAX_SIGNATURE_BYTES
+from .signatures import MAX_SIGNATURE_BYTES, _PublicKey
 from .snapshot import (
     _INDEX,
     _MANIFEST,
@@ -198,7 +198,7 @@ def _archive_chunks(
 def _authenticate_envelope(
     envelope: SnapshotEnvelope,
     identity: SnapshotIdentity | None,
-    trusted_keys: Iterable[Path],
+    trusted_keys: Iterable[Path | _PublicKey],
     cancelled: CancellationCheck | None,
 ) -> TransportIndex:
     try:

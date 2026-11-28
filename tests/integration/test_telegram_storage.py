@@ -126,6 +126,9 @@ class Server:
         self.upload_chunk_sizes = []
         self.chat = {"id": CHAT_ID, "type": "channel"}
         self.posting = True
+        self.pin_rights = False
+        self.member_status = "administrator"
+        self.pinned: Document | None = None
         self.connect_failures = 0
         self.peer_address = "127.0.0.1"
 
@@ -143,16 +146,31 @@ class Server:
             return _ok({"id": BOT_ID, "is_bot": True})
         if method == "getChat":
             assert json.loads(data) == {"chat_id": CHAT_ID}
-            return _ok(self.chat)
+            chat = dict(self.chat)
+            if self.pinned is not None:
+                chat["pinned_message"] = {
+                    "message_id": self.pinned.number,
+                    "chat": self.chat,
+                    "document": self.pinned.fields,
+                }
+            return _ok(chat)
         if method == "getChatMember":
             assert json.loads(data) == {"chat_id": CHAT_ID, "user_id": BOT_ID}
             return _ok(
                 {
-                    "status": "administrator",
+                    "status": self.member_status,
                     "user": {"id": BOT_ID, "is_bot": True},
                     "can_post_messages": self.posting,
+                    "can_edit_messages": self.pin_rights,
                 }
             )
+        if method == "pinChatMessage":
+            assert self.pin_rights
+            arguments = json.loads(data)
+            assert arguments["chat_id"] == CHAT_ID
+            assert arguments["disable_notification"] is True
+            self.pinned = self.remote[f"download_{arguments['message_id']}"]
+            return Reply(200, {"ok": True, "result": True})
         if method == "sendDocument":
             assert f"\r\n\r\n{CHAT_ID}\r\n".encode() in chunks[0]
             name = chunks[0].split(b'filename="', 1)[1].split(b'"', 1)[0].decode()

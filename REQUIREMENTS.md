@@ -17,8 +17,9 @@
 - Use least privilege, owner-only staging and explicit secret exclusion. Protect active jobs, refuse unknown artifacts and filesystem boundaries during cleanup, and preserve original data and completed snapshots.
 - Verify ciphertext and authenticated metadata before publication. Synchronize data and directories, publish atomically without overwriting, and report uncertainty if post-publication synchronization fails.
 - Test capture and independent recovery with allocated synthetic data and exercise disk, process, publication and trust failures. Record filesystem, privilege and architecture limits.
-- Preserve exact signed snapshot objects across providers. Require independent verification of stored data before publication, and recover discovery from provider storage and separately held trust records.
+- Preserve exact signed snapshot objects across providers. Verify stored bytes before local publication. For immutable remote storage, catalog only complete acknowledgements and record the strength of the storage verification separately.
 - Transfer ciphertext only through approved storage destinations. Record acknowledgement and independent retrieval evidence separately, and preserve references needed to investigate uncertain transfers.
+- Recover remote discovery from signed catalog objects and independently held verification keys. Verify continuity to a trusted checkpoint when available and require an expected snapshot identity for recovery.
 
 ## Deferred engineering requirements
 

@@ -76,7 +76,13 @@ The project owner on GitHub is `Stoyalo1`.
 
 - The Telegram adapter transfers signed version 1 documents to an approved private channel and records object receipts. The optional Compose service runs the official Bot API in local mode. [Telegram storage](docs/telegram-storage.md)
 - On Python 3.12.16, 140 targeted tests passed, including 36 mocked Telegram cases. Both AMD64 images built, and the non-root API server responded on a disposable internal Docker network. Live delivery, independent remote retrieval and live restore remain unverified.
-- Awaiting project manager review.
+- Published. Hosted CI passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46165921859)
+
+## M02-003
+
+- A separately signed catalog supports pinned, explicit-reference and offline package discovery. A public-key configuration and independent checkpoint support recovery without the original application state. Catalog publication uses a single writer journal for crash and acknowledgement reconciliation. [Remote catalog](docs/remote-catalog.md)
+- Mocked Telegram tests verified generation changes, freshness checks and full and selective version 1 recovery. The non-root AMD64 runtime passed the offline catalog and recovery smoke. Live outbound connectivity, cold retrieval and recovery after loss of local state remain open. [Live verification](docs/remote-catalog.md#verification-still-required)
+- Local changes await project manager review.
 
 ## Remaining verification tasks
 

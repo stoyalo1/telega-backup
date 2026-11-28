@@ -25,7 +25,7 @@ from .manifests import (
     SnapshotIdentity,
     TransportIndex,
 )
-from .signatures import MAX_SIGNATURE_BYTES
+from .signatures import MAX_SIGNATURE_BYTES, _PublicKey
 from .snapshot import _METADATA_LIMIT, _integrity
 from .snapshot_transfer import (
     _archive_chunks,
@@ -181,7 +181,7 @@ class TelegramRemoteVerification:
 
 
 class TelegramStorageProvider:
-    """Telegram documents with local receipts pending the remote catalog milestone."""
+    """Transfer Telegram documents and record their acknowledgements."""
 
     def __init__(
         self,
@@ -350,6 +350,18 @@ class TelegramStorageProvider:
             )
         return receipt
 
+    def completed_upload_receipt(
+        self, identity: SnapshotIdentity
+    ) -> TelegramSnapshotReceipt:
+        """Return evidence of a completed local transfer session for catalog publication."""
+        receipt = self.snapshot_receipt(identity)
+        with self._lock:
+            if identity not in self._partial or identity in self._uncertain:
+                raise IntegrityError(
+                    "The catalog requires a completed upload from this transfer session."
+                )
+        return receipt
+
     def acknowledged_objects(
         self, identity: SnapshotIdentity
     ) -> tuple[TelegramObjectReceipt, ...]:
@@ -501,12 +513,12 @@ class TelegramStorageProvider:
         self,
         cache: int,
         receipt: TelegramSnapshotReceipt,
-        trusted_keys: Iterable[Path],
+        trusted_keys: Iterable[Path | _PublicKey],
         progress: ProgressCallback | None,
         cancelled: CancellationCheck | None,
     ) -> Iterator[SnapshotDownload]:
         records = self._validate_receipts(receipt)
-        self._api.validate_destination(cancelled)
+        self._api.validate_destination(cancelled, posting=False)
         metadata = []
         for kind, limit in _METADATA:
             identifier = metadata_object_id(receipt.identity, kind)
@@ -545,23 +557,28 @@ class TelegramStorageProvider:
         with _provider_failures():
             self._check_reference(receipt)
             spec = receipt.object
-            _check_transfer_cancelled(cancelled)
-            check_space(
-                cache,
-                spec.integrity.size_bytes,
-                minimum=self._storage.policy.minimum_free_bytes,
-            )
-            path = self._api.get_file(receipt.file, cancelled)
-            token = self._api.settings.bot_token
-            name = _document_name(path, self._files, token)
-            with _cache_file(cache, name) as stream:
-                before = os.fstat(stream.fileno())
-                if before.st_size != spec.integrity.size_bytes:
-                    raise IntegrityError("The cached document has the wrong size.")
+            with self._open_document(cache, receipt.file, cancelled) as stream:
                 yield from _checked_chunks(
                     stream, spec.integrity, self._storage.policy.buffer_size, cancelled
                 )
-                _check_file_version(stream, before)
+
+    @contextmanager
+    def _open_document(
+        self, cache: int, file: TelegramFile, cancelled: CancellationCheck | None
+    ) -> Iterator[BinaryIO]:
+        _check_transfer_cancelled(cancelled)
+        self._check_size(file.size_bytes)
+        check_space(
+            cache, file.size_bytes, minimum=self._storage.policy.minimum_free_bytes
+        )
+        path = self._api.get_file(file, cancelled)
+        name = _document_name(path, self._files, self._api.settings.bot_token)
+        with _cache_file(cache, name) as stream:
+            before = os.fstat(stream.fileno())
+            if before.st_size != file.size_bytes:
+                raise IntegrityError("The cached document has the wrong size.")
+            yield stream
+            _check_file_version(stream, before)
 
 
 class _TelegramUpload:

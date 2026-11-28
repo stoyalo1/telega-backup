@@ -50,4 +50,8 @@ Define provider capabilities and transferable signed objects. Implement and veri
 
 ## M02-002 — Telegram storage foundation
 
-Transfer signed objects through the optional self-hosted Bot API, record object receipts and document both cache and independent retrieval evidence. Catalog publication remains assigned to a later milestone. [Telegram storage](docs/telegram-storage.md)
+Transfer signed objects through the optional self-hosted Bot API, record object receipts and document both cache and independent retrieval evidence. The published commit passed hosted CI. [Telegram storage](docs/telegram-storage.md)
+
+## M02-003 — Authenticated discovery and recovery bootstrap
+
+Publish signed catalog generations and discover them through the Telegram channel pin, a known locator or a saved package. Verify an independent checkpoint when available. Recover full or selected components after losing local transfer state. Live Telegram verification remains open. [Remote catalog](docs/remote-catalog.md)
