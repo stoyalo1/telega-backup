@@ -28,7 +28,12 @@ services:
       - config:/config:ro
       - data:/data
       - staging:/staging
-      - telegram-documents:/telegram/documents:ro
+      - type: volume
+        source: telegram-files
+        target: /telegram/documents
+        read_only: true
+        volume:
+          subpath: documents
     secrets: [telegram-bot-token]
     environment:
       TELEGA_TELEGRAM_ENDPOINT: http://telegram-bot-api-internal:8081
@@ -37,7 +42,7 @@ services:
       TELEGA_TELEGRAM_TOKEN_FILE: /run/secrets/telegram-bot-token
       TELEGA_TELEGRAM_CACHE_DIR: /telegram/documents
       TELEGA_TELEGRAM_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
-    tmpfs: [/tmp:rw,noexec,nosuid,nodev,mode=1777]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777"]
 
   telegram-bot-api:
     profiles: [telegram]
@@ -66,7 +71,6 @@ services:
       - telegram-work:${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
       - telegram-files:${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
       - telegram-temp:${TELEGRAM_BOT_API_TEMP_DIR:-/telegram/tmp}
-      - telegram-documents:/telegram/documents
 
 networks:
   telegram-internal:
@@ -91,8 +95,6 @@ volumes:
   telegram-work:
     name: ${TELEGRAM_BOT_API_WORK_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-work}
   telegram-files:
-    name: ${TELEGRAM_BOT_API_FILES_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-files}
+    name: ${TELEGRAM_BOT_API_FILES_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-files-v2}
   telegram-temp:
     name: ${TELEGRAM_BOT_API_TEMP_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-temp}
-  telegram-documents:
-    name: ${TELEGRAM_BOT_API_DOCUMENTS_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-documents}

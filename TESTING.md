@@ -50,6 +50,8 @@ Run `uv run --locked pytest tests/integration/test_remote_catalog.py tests/integ
 
 Run `uv run --locked pytest tests/integration/test_rolling_transfer.py` for changes to part buffering, cleanup and the rolling journal. Fixtures block uploads at the count and byte limits, lose acknowledgements, corrupt or withhold readback, inject disk and signing failures, and kill a capture after an upload becomes durable. Check version 1 recovery after local part removal and verify the installed offline AMD64 workflow. Measure allocated application staging and process-tree memory on a real allocated synthetic fixture. Track Telegram server cache, spool and verification-volume usage separately during authorized live tests. [Rolling Telegram verification](docs/telegram-storage.md#rolling-uploads)
 
+Run `uv run --locked pytest tests/integration/test_telegram_live_harness.py` and `uv run --locked python scripts/telegram_live.py check` for the drill. The tests mock Telegram and cover consent, sequential handover, sanitized reports, storage sampling and recovery without the uploader's mounts. The full-part boundary is exercised at reduced scale. The live small and full-part trials require separate owner authorization. [Controlled Telegram drill](docs/telegram-live-test.md)
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

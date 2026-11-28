@@ -996,6 +996,7 @@ def _absolute_api_directory(value: str) -> str:
 def _document_name(path: str, files_directory: str, credential: str) -> str:
     for prefix in (
         f"{_DOCUMENTS}/",
+        f"{files_directory}/documents/",
         f"{files_directory}/{credential}/documents/",
         f"{files_directory}/{credential.replace(':', '~')}/documents/",
     ):

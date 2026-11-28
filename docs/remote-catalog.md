@@ -44,4 +44,4 @@ Telegram file IDs are bot-specific. If the original bot is unavailable, an autho
 
 ## Verification still required
 
-Mocked API tests exercise discovery and recovery without local application state. Live testing requires an authorized test bot and private channel, outbound Telegram connectivity, a cold sequential API instance with empty state and document volumes, and recovery from the pin or explicit locator after discarding test application state. Verify manual pinning and separately authorized automatic pinning, test cold retrieval, and compare disposable recovered files to their originals. [Cold retrieval procedure](telegram-storage.md#verification-evidence)
+The small and full-part live drills verified an explicit catalog reference and independent checkpoint after cold retrieval. A fresh recovery container recovered both the complete snapshot and a selected component without the uploader's application state and checked the payload digests. Live pin-based discovery and recovery after discarding all earlier API caches remain open. [Controlled live drill](telegram-live-test.md)

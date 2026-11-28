@@ -155,10 +155,14 @@ class _TelegramRollingTarget:
                 message, file = self._provider._api.send_document(
                     item.spec, chunks, cancelled
                 )
-            except (TelegramRejected, TelegramUnavailable, TelegramDestinationError):
+            except (
+                TelegramRejected,
+                TelegramUnavailable,
+                TelegramDestinationError,
+            ) as error:
                 raise UploadRejected(
                     "Telegram did not accept the rolling upload."
-                ) from None
+                ) from error
         finally:
             with self._lock:
                 self._reserved_cache_bytes -= size

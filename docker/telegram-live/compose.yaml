@@ -1,0 +1,179 @@
+name: telega-live
+
+x-app: &app
+  image: telega-backup:telegram-live-drill
+  pull_policy: never
+  entrypoint: [python, /harness.py]
+  user: "10001:10001"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777"]
+  logging:
+    driver: none
+
+x-api: &api
+  image: telega-telegram-bot-api:10.3-r1
+  pull_policy: never
+  user: "10001:10001"
+  init: true
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: none
+  environment:
+    TELEGRAM_BOT_API_BIND_HOST: telegram-bot-api-internal
+
+services:
+  seed:
+    <<: *app
+    network_mode: none
+    volumes:
+      - &script
+        type: bind
+        source: ../../scripts/telegram_live_stage.py
+        target: /harness.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - bot-config:/config
+      - api-config:/data
+      - app-staging:/staging
+
+  fixtures:
+    <<: *app
+    network_mode: none
+    volumes:
+      - *script
+      - fixtures:/data
+      - recovery-identity:/config
+      - recovery-trust:/staging
+
+  upload-init:
+    <<: *api
+    network_mode: none
+    command: [prepare-cache]
+    volumes: &upload-volumes
+      - api-config:/run/secrets:ro
+      - upload-work:/telegram/work
+      - upload-files:/telegram/files
+      - upload-spool:/telegram/tmp
+
+  cold-init:
+    <<: *api
+    network_mode: none
+    command: [prepare-cache]
+    volumes: &cold-volumes
+      - api-config:/run/secrets:ro
+      - cold-work:/telegram/work
+      - cold-files:/telegram/files
+      - cold-spool:/telegram/tmp
+
+  upload-api:
+    <<: *api
+    profiles: [upload]
+    volumes: *upload-volumes
+    networks:
+      upload-internal:
+        aliases: [telegram-bot-api-internal]
+      upload-egress:
+        gw_priority: 1
+
+  cold-api:
+    <<: *api
+    profiles: [cold]
+    volumes: *cold-volumes
+    networks:
+      cold-internal:
+        aliases: [telegram-bot-api-internal]
+      cold-egress:
+        gw_priority: 1
+
+  upload-client:
+    <<: *app
+    profiles: [upload]
+    networks: [upload-internal]
+    volumes:
+      - *script
+      - bot-config:/run/test-config:ro
+      - fixtures:/data:ro
+      - app-staging:/staging
+      - &upload-docs
+        type: volume
+        source: upload-files
+        target: /telegram/documents
+        read_only: true
+        volume:
+          subpath: documents
+
+  verify-client:
+    <<: *app
+    profiles: [cold]
+    networks: [cold-internal]
+    volumes:
+      - *script
+      - bot-config:/run/test-config:ro
+      - fixtures:/data:ro
+      - app-staging:/staging
+      - recovery-trust:/config
+      - &cold-docs
+        type: volume
+        source: cold-files
+        target: /telegram/documents
+        read_only: true
+        volume:
+          subpath: documents
+
+  recover-client:
+    <<: *app
+    profiles: [cold]
+    networks: [cold-internal]
+    volumes:
+      - *script
+      - bot-config:/run/test-config:ro
+      - recovery-output:/data
+      - recovery-identity:/config:ro
+      - recovery-trust:/staging:ro
+      - *cold-docs
+
+  monitor:
+    <<: *app
+    network_mode: none
+    command: [monitor]
+    volumes:
+      - *script
+      - samples:/data
+      - app-staging:/measure/app-staging:ro
+      - <<: *upload-docs
+        target: /measure/upload-documents
+      - upload-spool:/measure/upload-spool:ro
+      - <<: *cold-docs
+        target: /measure/cold-documents
+      - cold-spool:/measure/cold-spool:ro
+
+networks:
+  upload-internal:
+    internal: true
+  cold-internal:
+    internal: true
+  upload-egress: {}
+  cold-egress: {}
+
+volumes:
+  bot-config: {}
+  api-config: {}
+  fixtures: {}
+  app-staging: {}
+  upload-work: {}
+  upload-files: {}
+  upload-spool: {}
+  cold-work: {}
+  cold-files: {}
+  cold-spool: {}
+  recovery-identity: {}
+  recovery-trust: {}
+  recovery-output: {}
+  samples: {}

@@ -580,8 +580,41 @@ def test_permanent_api_errors_hide_upstream_text(trial: Trial) -> None:
     with pytest.raises(TelegramRejected) as error:
         _publish(trial, trial.provider())
     assert error.value.code == 403
+    assert error.value.details == {
+        "method": "sendDocument",
+        "http_status": 403,
+        "description": "Telegram response description omitted.",
+    }
     assert MOCK_TOKEN not in "".join(traceback.format_exception(error.value))
     assert trial.server.calls["sendDocument"] == 1 and not trial.server.remote
+
+
+def test_get_file_rejection_preserves_safe_api_details(trial: Trial) -> None:
+    description = "Bad Request: wrong file_id or the file is temporarily unavailable"
+    trial.server.inject["getFile"].append(
+        Reply(400, {"ok": False, "error_code": 400, "description": description})
+    )
+    with pytest.raises(TelegramRejected) as error:
+        trial.provider()._api.get_file(
+            telegram_api.TelegramFile("download_fixture", "unique_fixture", 1024), None
+        )
+    assert error.value.details == {
+        "method": "getFile",
+        "http_status": 400,
+        "description": description,
+    }
+    assert trial.server.calls["getFile"] == 1
+
+
+def test_server_document_subdirectory_maps_to_the_shared_view() -> None:
+    from telega_backup.telegram_storage import _document_name
+
+    assert (
+        _document_name(
+            "/telegram/files/documents/object.bin", "/telegram/files", MOCK_TOKEN
+        )
+        == "object.bin"
+    )
 
 
 def test_connection_failures_and_idempotent_reads_have_a_retry_budget(
@@ -652,6 +685,8 @@ def test_wrong_file_metadata_and_cached_bytes_never_publish(
         "/telegram/files/another-bot/documents/file.bin",
         "/telegram/documents//object.bin",
         "/telegram/documents/file\0.bin",
+        "/telegram/files/documents/../hidden",
+        "/telegram/files/documents/nested/file.bin",
     ],
 )
 def test_unsafe_api_paths_are_rejected(trial: Trial, path: str) -> None:

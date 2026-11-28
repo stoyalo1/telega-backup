@@ -45,13 +45,26 @@ esac
 
 work=${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
 files=${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
+files=${files%/}
 temp=${TELEGRAM_BOT_API_TEMP_DIR:-/telegram/tmp}
-documents=/telegram/documents
+documents=$files/documents
+if [ ! -d "$documents" ]; then
+    mkdir -- "$documents" 2>/dev/null || fail 'Cannot prepare the document cache.'
+fi
+[ ! -L "$documents" ] || fail 'Unsafe document cache directory.'
 namespace=$files/$bot_token
 if [ ! -d "$namespace" ]; then
     mkdir -- "$namespace" 2>/dev/null || fail 'Cannot prepare the bot file directory.'
 fi
 [ ! -L "$namespace" ] || fail 'Unsafe bot file directory.'
+# TDLib renames completed downloads from its temporary file directory into documents.
+mount_id() {
+    awk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/3 2>/dev/null 3<"$1"
+}
+namespace_mount=$(mount_id "$namespace") || fail 'Cannot identify the Bot API file mount.'
+documents_mount=$(mount_id "$documents") || fail 'Cannot identify the document cache mount.'
+[ -n "$namespace_mount" ] && [ "$namespace_mount" = "$documents_mount" ] ||
+    fail 'The Bot API file directory and document cache must share one mount.'
 if [ -L "$namespace/documents" ]; then
     [ "$(readlink -- "$namespace/documents" 2>/dev/null)" = "$documents" ] ||
         fail 'The bot document directory points at an unexpected location.'

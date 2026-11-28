@@ -54,8 +54,20 @@ Transfer signed objects through the optional self-hosted Bot API, record object 
 
 ## M02-003 — Authenticated discovery and recovery bootstrap
 
-Publish signed catalog generations and discover them through the Telegram channel pin, a known locator or a saved package. Verify an independent checkpoint when available. Recover full or selected components after losing local transfer state. The published commit passed hosted CI. Live Telegram verification remains open. [Remote catalog](docs/remote-catalog.md)
+Publish signed catalog generations and discover them through the Telegram channel pin, a known locator or a saved package. Verify an independent checkpoint when available. Recover full or selected components after losing local transfer state. The published commit passed hosted CI. M02-005 verified the explicit-locator path live. [Remote catalog](docs/remote-catalog.md)
 
 ## M02-004 — Rolling uploads and durable progress
 
-Bound local part staging, journal attempts and readback, and release verified local parts. Verify the complete version 1 snapshot before catalog publication. Live Telegram handover, storage overhead and cache lifecycle still need verification. [Rolling uploads](docs/rolling-uploads.md)
+Bound local part staging, journal attempts and readback, and release verified local parts. Verify the complete version 1 snapshot before catalog publication. The published commit passed hosted CI. [Rolling uploads](docs/rolling-uploads.md)
+
+## M02-005 — Controlled live Telegram test
+
+The small and full-part drills passed live upload, sequential cold verification, signed catalog discovery and full and selective recovery. The full-part trial verified a 1,900,000,000-byte encrypted part and measured staging, cache, disk and network use. [Controlled live drill](docs/telegram-live-test.md)
+
+## M02-006 — Rolling verification and cache optimization
+
+Evaluate verifier-specific Telegram locators and a bounded independent readback path. Verify cache isolation and lifecycle using dedicated test volumes and measured resource use. Preserve unverified parts and prior recovery points. [Verification design](docs/telegram-verification-design.md)
+
+## M02-007 — Final remote recovery validation
+
+Use the approved remote storage design to verify full and selective restores after loss of the original application state and prior API caches. Record integrity, freshness and resource results and remaining operational limits.

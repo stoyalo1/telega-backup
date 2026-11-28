@@ -33,6 +33,59 @@ _MAX_TELEGRAM_ID = 2**52 - 1
 _TOKEN = re.compile(r"([1-9][0-9]{0,15}):[A-Za-z0-9_-]{32,128}")
 _FILE_ID = re.compile(r"[A-Za-z0-9_=-]{1,4096}")
 _HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+_DIAGNOSTIC_METHODS = frozenset(
+    {
+        "getMe",
+        "getChat",
+        "getChatMember",
+        "sendDocument",
+        "getFile",
+        "pinChatMessage",
+        "logOut",
+    }
+)
+_SAFE_REJECTION_DESCRIPTIONS = {
+    description.casefold(): description
+    for description in (
+        "Bad Request: wrong file_id or the file is temporarily unavailable",
+        "Bad Request: invalid file_id",
+        "Bad Request: wrong remote file identifier specified",
+        "Bad Request: file reference expired",
+        "Bad Request: file is too big",
+        "Bad Request: chat not found",
+        "Bad Request: user not found",
+        "Bad Request: message to pin not found",
+        "Bad Request: not enough rights to pin a message",
+        "Forbidden: bot is not a member of the channel chat",
+        "Forbidden: bot was kicked from the channel chat",
+        "Unauthorized",
+        "Not Found",
+        "Too Many Requests",
+    )
+}
+
+
+def telegram_rejection_details(
+    method: object, status: object, description: object
+) -> dict[str, int | str] | None:
+    """Render only known descriptions and method names, including across process boundaries."""
+    if (
+        not isinstance(method, str)
+        or method not in _DIAGNOSTIC_METHODS
+        or type(status) is not int
+        or not 400 <= status <= 499
+    ):
+        return None
+    safe = (
+        _SAFE_REJECTION_DESCRIPTIONS.get(description.casefold())
+        if isinstance(description, str) and len(description) <= 160
+        else None
+    )
+    return {
+        "method": method,
+        "http_status": status,
+        "description": safe or "Telegram response description omitted.",
+    }
 
 
 class TelegramProtocolError(ProviderError):
@@ -50,17 +103,26 @@ class TelegramUnavailable(ProviderError):
 class TelegramRejected(ProviderError):
     """Telegram explicitly rejected a request."""
 
-    def __init__(self, code: int) -> None:
+    def __init__(
+        self, code: int, *, method: str | None = None, description: object = None
+    ) -> None:
         self.code = code
-        super().__init__(f"Telegram rejected the request (HTTP {code}).")
+        self.details = telegram_rejection_details(method, code, description)
+        if self.details is None:
+            super().__init__(f"Telegram rejected the request (HTTP {code}).")
+        else:
+            super().__init__(
+                f"Telegram rejected {self.details['method']} (HTTP {code}). "
+                f"{self.details['description']}"
+            )
 
 
 class TelegramRateLimited(TelegramRejected):
     """Telegram requires a delay before another attempt."""
 
-    def __init__(self, retry_after: int) -> None:
+    def __init__(self, retry_after: int, *, method: str | None = None) -> None:
         self.retry_after = retry_after
-        super().__init__(429)
+        super().__init__(429, method=method, description="Too Many Requests")
 
 
 class TelegramUploadUncertain(TransferUncertain):
@@ -481,7 +543,9 @@ class TelegramBotAPI:
                     raise TelegramUnavailable(
                         "The Telegram API server is temporarily unavailable."
                     )
-                return _reply(response.status, response.read(_MAX_JSON_BYTES + 1))
+                return _reply(
+                    response.status, response.read(_MAX_JSON_BYTES + 1), method=method
+                )
         except (TelegramRejected, TelegramUploadUncertain, TelegramUnavailable):
             raise
         except (OSError, HTTPException):
@@ -499,7 +563,7 @@ class TelegramBotAPI:
                 connection.close()
 
 
-def _reply(status: int, body: bytes) -> object:
+def _reply(status: int, body: bytes, *, method: str | None = None) -> object:
     if not 0 < len(body) <= _MAX_JSON_BYTES:
         raise TelegramProtocolError("Telegram returned an invalid response size.")
     try:
@@ -519,8 +583,10 @@ def _reply(status: int, body: bytes) -> object:
                 raise TelegramProtocolError(
                     "Telegram returned an invalid retry interval."
                 )
-            raise TelegramRateLimited(seconds)
-        raise TelegramRejected(status)
+            raise TelegramRateLimited(seconds, method=method)
+        raise TelegramRejected(
+            status, method=method, description=result.get("description")
+        )
     raise TelegramProtocolError("Telegram returned an unexpected response.")
 
 
