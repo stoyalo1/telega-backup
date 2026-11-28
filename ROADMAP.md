@@ -12,6 +12,10 @@ Correct license, version, governance, structure and validation discrepancies. Aw
 
 The project manager accepted the reproducible uv-managed development environment and its finalization report. The project owner approved the milestone commit and publication to GitHub.
 
-## M00-003 — Implemented, awaiting GitHub verification
+## M00-003 — Published and verified on GitHub
 
-The CI workflow and Dependabot configuration await publication and hosted verification.
+The CI workflow and Dependabot configuration are published. The hosted CI matrix and secret scan passed.
+
+## M00-004 — Docker foundation under review
+
+The CLI image and Compose configuration prepare local container deployment and smoke testing.

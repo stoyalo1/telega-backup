@@ -22,3 +22,13 @@ Future backup, restore, database, Docker, storage, encryption, scheduling, and t
 ## Deferred architecture
 
 Later milestones should keep machine-specific configuration out of the package and separate discovery from mutation. Mount discovery, service orchestration, database adapters, compression, encryption, temporary storage, and restoration each need independently testable boundaries.
+
+## Deployment boundaries
+
+M00-004 packages the CLI as a non-root application container with `/config`, `/data` and `/staging` available through named volumes. The CLI runs on demand, and port `8765` is reserved for the future dashboard. Backup functionality remains deferred.
+
+Future deployments separate these roles:
+
+- **Application** owns configuration and coordinates work requests. The future dashboard runs at this boundary with application-level permissions.
+- **Privileged backup worker** performs explicitly authorized operations on selected filesystems, containers and service data. Its separate identity limits privileged access to the work it is assigned.
+- **Telegram Bot API service** handles Telegram transfers through a separate service boundary. It receives transfer inputs from the application and uses credentials from a protected mechanism.

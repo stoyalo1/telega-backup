@@ -1,0 +1,16 @@
+# Allow only the packaging inputs and Python application source.
+**
+!LICENSE
+!README.md
+!pyproject.toml
+!uv.lock
+!src/telega_backup/**/*.py
+
+# Keep local files excluded even if they are placed under the package.
+**/.env*
+**/.git
+**/.venv*
+**/venv
+**/__pycache__
+**/*credentials*
+**/*secret*

@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.0.1 — M00-003 (awaiting GitHub verification)
+## 0.0.1 — M00-004
+
+- Add a multi-stage Python 3.12 slim Debian image with a locked, non-root CLI installation.
+- Add a Compose profile for one-shot commands and configurable named volumes for `/config`, `/data` and `/staging`.
+- Document Docker installation, Dockge use and future application, worker and Telegram Bot API boundaries.
+
+## 0.0.1 — M00-003
 
 - Configure GitHub Actions to test Python 3.12 and 3.14 with locked uv dependencies and verify the installed CLI on Ubuntu. Run Ruff, mypy, Bandit and Gitleaks once per workflow run.
 - Add monthly Dependabot updates for uv and GitHub Actions, a CI status badge, and workflow troubleshooting guidance.

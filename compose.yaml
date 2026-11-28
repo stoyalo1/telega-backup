@@ -1,0 +1,23 @@
+name: telega-backup
+
+services:
+  telega-backup:
+    profiles: [cli]
+    image: telega-backup:0.0.1
+    build: .
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    volumes:
+      - config:/config
+      - data:/data
+      - staging:/staging
+    # Port 8765 is reserved for the future dashboard.
+
+volumes:
+  config:
+    name: ${TELEGA_BACKUP_CONFIG_VOLUME:-${COMPOSE_PROJECT_NAME}_config}
+  data:
+    name: ${TELEGA_BACKUP_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}
+  staging:
+    name: ${TELEGA_BACKUP_STAGING_VOLUME:-${COMPOSE_PROJECT_NAME}_staging}

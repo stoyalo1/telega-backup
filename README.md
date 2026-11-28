@@ -11,7 +11,7 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## Status
 
-The foundation is version **0.0.1**. M00-003 adds continuous integration, with GitHub runner verification pending. Production features such as backup, restore and remote transfer remain deferred.
+The foundation is version **0.0.1**. M00-004 packages the CLI for Docker and Docker Compose. Backup, restore and remote transfer remain deferred.
 
 ## License
 
@@ -25,6 +25,10 @@ Telega Backup is licensed under **GPL-3.0-only**. See `LICENSE` for the full GNU
 - Linux
 
 See [TESTING.md](TESTING.md) for the Python versions and architectures tested.
+
+## Docker
+
+Build and smoke-test the CLI image using the [Docker installation guide](docs/installation.md). The Compose setup also supports a Dockge-managed stack directory.
 
 ## Local setup
 

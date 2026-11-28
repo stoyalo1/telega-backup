@@ -22,14 +22,20 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## M00-003
 
-- Implemented CI and monthly Dependabot updates for uv and GitHub Actions. Awaiting review and publication.
-- The workflow covers Python 3.12 and 3.14 on Ubuntu, with a single run of each quality and security check. Hosted results are pending.
+- CI and monthly Dependabot updates for uv and GitHub Actions are committed and published.
+- The hosted Python 3.12, Python 3.14 and secret scan jobs passed for M00-003. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46093951103)
+
+## M00-004
+
+- The Docker and Compose CLI foundation is implemented and awaits project manager review.
+- The deployment prepares named storage volumes and reserves port 8765 for the future dashboard. Backup functionality remains deferred.
+- The Linux AMD64 image built successfully. The installed CLI, non-root runtime and writable Compose volumes passed smoke checks. ARM64 build and runtime verification remain pending.
 
 ## Remaining verification tasks
 
 - Cold-cache dependency installation.
-- ARM64 compatibility testing.
-- First GitHub run of the updated workflow and first Dependabot checks after publication.
+- ARM64 Docker build and runtime verification.
+- First scheduled Dependabot checks.
 
 ## Preliminary work only
 
