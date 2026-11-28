@@ -1,6 +1,6 @@
 # Portable backup format version 1
 
-Version 1 defines signed local snapshots of independently encrypted GNU TAR archives. M01-003 binds the encrypted content manifest and all ciphertext parts to a detached Minisign signature.
+Version 1 defines signed local snapshots of independently encrypted GNU TAR archives. The multipart directory is the default format. M01-004 adds optional portable TAR packaging and disposable recovery of complete or selected components.
 
 ## Hybrid component-based snapshots
 
@@ -42,7 +42,38 @@ A snapshot is complete when it declares `completed`, includes an archive for eve
 
 The original encrypted archives remain available after splitting. The parts take the same total data bytes as their ciphertext, plus filesystem slack and directory entries. Snapshot publication adds the encrypted JSON manifest, an index that grows with the number of parts, and a small signature. If captures and the published snapshot are retained together, allow about twice the ciphertext size plus metadata and allocation overhead. Recovery needs space for the reassembled ciphertext, the decrypted TAR, and any extracted files retained in scratch storage.
 
-Directory publication requires Linux `renameat2` with no-replace support on the destination filesystem. Reassembly uses atomic no-overwrite file publication. Handled failures clean up the private staging paths. Keep source archives and destination directories stable. The optional single-file export layout, signature placement and detection of truncated exports remain for M01-004.
+Directory publication requires Linux `renameat2` with no-replace support on the destination filesystem. Reassembly uses atomic no-overwrite file publication. Handled failures clean up the private staging paths. Keep source archives and destination directories stable.
+
+## Optional portable TAR
+
+`telega_backup.portable_export.export_snapshot` wraps a signed multipart directory in an uncompressed TAR. It copies the signed index, detached signature, encrypted manifest and parts byte for byte. The archive starts with `transport.json`, `transport.json.minisig` and `snapshot.json.age` in that order. All subsequent members are the regular part files at `<component-id>/<archive-id>/<part-id>.part`. Their physical order may vary. The signed index defines reassembly order.
+
+The outer TAR uses USTAR headers and a size-only POSIX PAX record when a member exceeds the USTAR size field. It has no explicit directory members. `import_snapshot` verifies the signature and optional expected snapshot identity before accepting parts. It stages owner-only files at exactly the signed paths. It rejects incomplete or malformed TARs, unsafe and unexpected names, duplicate entries, links, special files and unsupported TAR extensions. It verifies all per-part and aggregate ciphertext digests before publishing the imported directory. [Python TAR format documentation](https://docs.python.org/3.12/library/tarfile.html)
+
+Export and import use trusted public signing keys and ciphertext checks. They require every object listed by the trusted signer. The publisher signs completed snapshots. `verify_snapshot` also decrypts the manifest and checks its completion state and membership. `recover_test_snapshot` additionally authenticates each selected archive with age, decompresses it and compares the resulting TAR size and SHA-256 against the protected manifest. Extraction and comparisons with expected restored contents are separate recovery steps.
+
+A portable TAR adds one 512-byte header and up to 511 padding bytes per member, two zero end blocks, and a small PAX record for each large member. Export needs space for the entire additional file. Import needs space for a full staged multipart copy alongside the input TAR. Recovery retains the selected TAR payloads and uses one temporary reassembled ciphertext at a time. Add space for the extracted files. [Archive engine review](architecture.md#m01-archive-engine-review)
+
+For independent unpacking of a trusted export, first inspect the listing. Expect only the three metadata files and regular part files with their relative opaque paths.
+
+```bash
+tar --list --verbose --file "$portable_tar"
+```
+
+Use a new private directory outside the snapshot. Verify the unpacked signatures, parts and protected payload when following the emergency procedure. For an untrusted export, the Telega Backup importer performs the member checks before publishing any directory.
+
+```bash
+umask 077
+mkdir -m 700 -- "$private_unpack"
+tar --extract --file "$portable_tar" --directory "$private_unpack" \
+  --no-same-owner --no-same-permissions --keep-old-files
+```
+
+## Disposable recovery with Telega Backup
+
+`telega_backup.snapshot.recover_test_snapshot` uses a signed multipart directory, trusted Minisign public keys, a recovery identity file and a new private output path. Supply `expected_identity` from separately trusted records to block a snapshot substitution or replay of a different recovery point. Omit `component_ids` to recover every required component. Provide selected IDs to recover an independent subset. Include dependencies and consistency group members when preparing an application recovery.
+
+The function publishes a new directory of `<component-id>/<archive-id>.tar` files only after every requested TAR matches its authenticated protected metadata. Review each TAR's paths and links before extracting with GNU TAR into an empty disposable directory as an unprivileged user. Database dump fixtures are recovered as files. The restored files can be inspected on a machine that has no original application state or running database.
 
 ## Experimental encrypted TAR payload
 
@@ -78,7 +109,7 @@ Age authenticates ciphertext during decryption. Anyone with the public recipient
 
 ## Manual emergency recovery
 
-Use Bash, Minisign, jq, age, Zstandard, coreutils and GNU TAR on a trusted recovery machine. Choose the expected snapshot and archive IDs using records you trust. Use the Minisign public key you provisioned separately and the applicable recovery identity. The example takes these arguments in order: snapshot directory, trusted public key file, recovery identity file, expected snapshot ID, archive ID, and a new private output directory outside the snapshot. It prepares one archive. Repeat for all required archives when recovering an application or whole snapshot.
+Use Bash, Minisign, jq, age, Zstandard, coreutils and GNU TAR on a trusted recovery machine. For a trusted portable TAR, unpack it as described above and use the unpacked directory as the snapshot. Choose the expected snapshot and archive IDs using records you trust. Use the Minisign public key you provisioned separately and the applicable recovery identity. Save the first block as a Bash script. It takes the snapshot directory, trusted public key file, recovery identity file, expected snapshot ID, archive ID and a new private output directory outside the snapshot. Repeat for all required archives when recovering an application or whole snapshot.
 
 ```bash
 # Signed snapshot emergency recovery
@@ -204,4 +235,4 @@ Capture streams bytes in fixed-size chunks, with additional GNU TAR memory for d
 
 - Version 1 readers reject malformed records and unsupported versions. They may ignore optional unknown fields. Additive fields must preserve existing recovery semantics. Use an explicit new version for incompatible fields or recovery semantics and retain support for published versions. The hybrid layout supersedes the unpublished backup-ID draft.
 - Future incremental and differential formats need explicit base identities and chain verification. Deduplication must preserve identity, integrity and recovery boundaries. Repository and server identity already give a scope for multiple servers. Additional providers can reuse the format.
-- Single-file export packaging is pending for M01-004. A trusted catalog and freshness policy, privileged recovery and application quiescing also need review.
+- A trusted catalog and freshness policy, privileged recovery and application quiescing remain open. Direct-to-parts capture is a future storage optimization. [Archive engine review](architecture.md#m01-archive-engine-review)

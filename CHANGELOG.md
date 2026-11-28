@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M01-004
+
+- Add portable TAR export and verified import for signed snapshots, preserving the signed metadata and ciphertext bytes.
+- Prepare full or selected TAR payloads for disposable recovery and verify their protected plaintext integrity before publication.
+- Validate the capture-to-extraction lifecycle with a synthetic server, independent GNU/Linux utilities and the non-root AMD64 image.
+
 ## 0.0.1 — M01-003
 
 - Stream encrypted archives into opaque parts, with per-part and aggregate integrity and atomic no-overwrite reassembly.

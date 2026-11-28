@@ -22,7 +22,8 @@ telega-backup/
 - `telega_backup.archive` creates private local TAR payloads from an explicitly selected synthetic source directory. GNU TAR streams into a staging file with SHA-256 and byte counting. Header and capture checks precede atomic publication without overwriting another file.
 - `telega_backup.encrypted_archive` reuses TAR capture and atomic publication for encrypted synthetic data. It inspects and hashes the TAR stream, forwards it through Zstandard and age, and records ciphertext integrity. Its verification utility publishes a private TAR on the recovery machine after both subprocesses complete successfully.
 - `telega_backup.archive_parts` streams ciphertext into opaque part files and verifies bytes in the order authenticated by the snapshot reader.
-- `telega_backup.snapshot` publishes and verifies signed local snapshot directories. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
+- `telega_backup.snapshot` publishes and verifies signed local snapshots and prepares validated TAR payloads for disposable recovery. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
+- `telega_backup.portable_export` streams signed objects into an optional plain TAR and verifies a staged import using the original signature, signed IDs and checksums.
 
 ## Hybrid snapshots
 
@@ -34,9 +35,21 @@ The encrypted producer pipes GNU TAR through Zstandard and age to ciphertext sta
 
 The engine reads a live filesystem. Application coordination and database consistency guarantees belong to future worker stages.
 
+## M01 archive engine review
+
+The verified scope is local file recovery from a signed snapshot. The Python API supports complete snapshot verification, selective archive reassembly, portable export and import, and recovery of all or selected verified TARs. Independent recovery uses Minisign, jq, age, Zstandard and GNU TAR. Recovery of application configuration, user files and database dump fixtures was tested after removing the synthetic source state. Database replay, application startup and service coordination are outside this verification.
+
+Under the tested non-root account, GNU TAR preserved regular and empty files, Unicode names, directory and file modes, nanosecond modification times, symbolic links, hard links, supported ACLs and user extended attributes. Numeric owners are stored in the TAR. Non-root extraction normally assigns ownership to the extracting account. Restoring foreign UID/GID, privileged attributes and security policy state requires compatible filesystem support and authorization. Review link targets before extraction. Access times, creation times and persistent inode numbers depend on the filesystem or are outside the format guarantees.
+
+The archive engine and non-root container recovery ran on Linux AMD64. ARM64 build and runtime verification remain open. The engine needs Linux directory descriptors, sealed in-memory files, hard links for file publication and `renameat2` no-replace support for directory publication. Atomic publication protects visibility and existing destinations. Power-loss durability of destination directory entries has yet to be verified. A forced termination may leave an owner-only staging path for inspection.
+
+The producer currently stages each complete ciphertext before splitting it. A future sink could stream age output directly into bounded part files and compute every part digest and the aggregate digest as it writes. The signed index and atomic snapshot publication would still follow successful completion of every required capture. [Storage requirements](backup-format.md#optional-portable-tar)
+
+Signature verification needs separately provisioned trust keys. A compromised online key can sign forged data. A valid signature covers the authenticated bytes and can be replayed. Supply an independently trusted expected snapshot identity when the recovery point is known. Trusted catalog freshness and host-level signing protection remain deployment concerns. The supported M01 workflow uses disposable synthetic data. [Signing and recovery keys](recovery-keys.md#signing-keys-and-trust)
+
 ## Deferred architecture
 
-Later milestones should keep machine-specific configuration out of the package and separate discovery from mutation. Mount discovery, service orchestration, database adapters, compression, encryption, temporary storage, and restoration each need independently testable boundaries.
+Later milestones should keep machine-specific configuration out of the package and separate discovery from mutation. Mount discovery, service orchestration, database adapters, temporary storage policy and production restoration need independently testable boundaries.
 
 ## Deployment boundaries
 

@@ -36,6 +36,8 @@ Run `uv run --locked pytest tests/integration/test_encrypted_archive.py` with GN
 
 Run `uv run --locked pytest tests/integration/test_archive_parts.py tests/integration/test_snapshot.py` for signed snapshots. CI installs `age`, `zstd`, `acl`, `minisign` and `jq` on both Python matrix runners. Snapshot tests use synthetic signing keys and execute the documented Bash recovery procedure with the standalone Linux utilities.
 
+The portable recovery tests exercise the complete capture, signed publication, export, import and extraction lifecycle after removing the synthetic source tree. They also cover selective recovery, independent GNU TAR unpacking, malformed exports and failed publication. They run in the regular pytest suite with the same system utilities.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

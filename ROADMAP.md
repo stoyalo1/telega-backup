@@ -34,4 +34,8 @@ Stream GNU TAR payloads through Zstandard and age for synthetic capture. Verify 
 
 ## M01-003 — Signed multipart snapshots
 
-Split ciphertext, verify and reassemble archives, and publish completed signed snapshots. Document the independent recovery procedure and verify the non-root AMD64 runtime. The local implementation awaits project manager review.
+Split ciphertext, verify and reassemble archives, and publish completed signed snapshots. Document the independent recovery procedure and verify the non-root AMD64 runtime. The published commit passed hosted CI.
+
+## M01-004 — Portable snapshots and recovery
+
+Package signed snapshots in an optional TAR, verify imports and recover all or selected TAR payloads for disposable extraction. Record the results and remaining limits from the M01 archive engine review. The local implementation awaits project manager review.

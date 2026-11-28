@@ -59,4 +59,6 @@ Keep the full checkout in its own directory under Dockge's configured stacks dir
 
 The pinned base images provide both `linux/amd64` and `linux/arm64`. Build on the target platform or use a builder that already supports that platform. Verify the CLI on an ARM64 host or with existing emulation to record an ARM64 runtime result separately from the build. [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
 
+Portable export, import and complete and selective recovery passed in the non-root AMD64 image with disposable data. ARM64 build and runtime recovery verification remain pending.
+
 The planned application, privileged backup worker and Telegram Bot API roles are described in the [architecture notes](architecture.md#deployment-boundaries).

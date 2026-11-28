@@ -51,8 +51,13 @@ The project owner on GitHub is `Stoyalo1`.
 ## M01-003
 
 - Local snapshots now bind encrypted manifests and ordered ciphertext parts to a detached Minisign signature. Splitting, full snapshot verification and selected archive reassembly are available through the Python API. [Backup format](docs/backup-format.md)
-- Independent recovery and tamper rejection passed, including the installed non-root AMD64 runtime. Awaiting project manager review and hosted verification after publication.
-- Single-file export design, catalog freshness policy and production restoration remain open.
+- Independent recovery and tamper rejection passed, including the installed non-root AMD64 runtime. The milestone is published and passed hosted CI. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46106765792)
+
+## M01-004
+
+- Optional portable TAR export and verified import preserve the original signatures and ciphertext. The multipart format remains the default. [Portable format](docs/backup-format.md#optional-portable-tar)
+- Complete and selective recovery passed with Telega Backup and independent GNU/Linux tools on a disposable multi-application snapshot. The non-root AMD64 Docker smoke test passed. ARM64 and production recovery verification remain open. [Archive engine review](docs/architecture.md#m01-archive-engine-review)
+- Awaiting project manager review and hosted verification after publication.
 
 ## Remaining verification tasks
 

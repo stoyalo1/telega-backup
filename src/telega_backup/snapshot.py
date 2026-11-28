@@ -3,8 +3,10 @@
 import hashlib
 import os
 import subprocess  # nosec B404
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from .archive import (
@@ -28,7 +30,13 @@ from .archive_parts import (
     _verify_parts,
     split_archive,
 )
-from .encrypted_archive import EncryptedArchive, _Pipeline, _recipient_arguments, _tool
+from .encrypted_archive import (
+    EncryptedArchive,
+    _Pipeline,
+    _recipient_arguments,
+    _tool,
+    decrypt_test_archive,
+)
 from .manifests import (
     ArchiveId,
     ArchiveIntegrity,
@@ -51,6 +59,14 @@ _INDEX = "transport.json"
 _SIGNATURE = "transport.json.minisig"
 _MANIFEST = "snapshot.json.age"
 _METADATA_LIMIT = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class _VerifiedSnapshotFiles:
+    index: TransportIndex
+    message: bytes
+    signature: bytes
+    encrypted_manifest: bytes
 
 
 def publish_snapshot(
@@ -138,33 +154,72 @@ def verify_snapshot(
         directory, trusted_keys, expected_identity, cancelled
     ) as (
         snapshot_fd,
-        index,
-        encrypted,
+        files,
     ):
-        manifest = _decrypt_manifest(encrypted, identity_file, cancelled)
-        index.validate_against(manifest)
-        components: dict[ComponentId, list[TransportArchive]] = {}
-        for archive in index.archives:
-            components.setdefault(archive.component_id, []).append(archive)
-        _check_entries(
-            snapshot_fd,
-            {_INDEX, _SIGNATURE, _MANIFEST, *map(str, components)},
-            "snapshot",
-        )
-        for component, archives in components.items():
-            with _child_directory(snapshot_fd, str(component)) as component_fd:
-                _check_entries(
-                    component_fd,
-                    {str(archive.archive_id) for archive in archives},
-                    "snapshot component",
-                )
-                for archive in archives:
-                    with _child_directory(
-                        component_fd, str(archive.archive_id)
-                    ) as archive_fd:
-                        _verify_parts(archive_fd, archive, None, cancelled)
-        _check_cancelled(cancelled)
+        manifest = _completed_manifest(files, identity_file, cancelled)
+        _verify_snapshot_parts(snapshot_fd, files.index, cancelled)
         return manifest
+
+
+def recover_test_snapshot(
+    directory: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    *,
+    trusted_keys: Iterable[str | os.PathLike[str]],
+    identity_file: str | os.PathLike[str],
+    component_ids: Iterable[ComponentId] | None = None,
+    expected_identity: SnapshotIdentity | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[Path, ...]:
+    """Publish verified TAR payloads in a new directory for disposable recovery."""
+    selection = set(component_ids) if component_ids is not None else None
+    if selection is not None and not selection:
+        raise ArchiveError("Select at least one component for recovery.")
+    destination = Path(output)
+    with _verified_snapshot_files(
+        directory, trusted_keys, expected_identity, cancelled
+    ) as (
+        snapshot_fd,
+        files,
+    ):
+        manifest = _completed_manifest(files, identity_file, cancelled)
+        payloads = {
+            archive.archive_id: archive.payload
+            for component in manifest.components
+            for archive in component.archives
+        }
+        recovered: list[Path] = []
+        with _staged_directory(destination, cancelled, source_fd=snapshot_fd) as staged:
+            with tempfile.TemporaryDirectory(
+                dir=staged, prefix=".reassembly-"
+            ) as scratch:
+                ciphertext = Path(scratch) / "archive.tar.zst.age"
+                for archive, archive_fd in _archive_directories(
+                    snapshot_fd, files.index, selection
+                ):
+                    relative = (
+                        Path(str(archive.component_id)) / f"{archive.archive_id}.tar"
+                    )
+                    tar = staged / relative
+                    tar.parent.mkdir(mode=0o700, exist_ok=True)
+                    with _new_file(ciphertext) as assembled:
+                        _verify_parts(archive_fd, archive, assembled, cancelled)
+                    integrity = decrypt_test_archive(
+                        ciphertext,
+                        tar,
+                        identity_file=identity_file,
+                        cancelled=cancelled,
+                    )
+                    if integrity != payloads[archive.archive_id]:
+                        raise ArchiveError(
+                            "The recovered TAR does not match its protected payload digest and size."
+                        )
+                    ciphertext.unlink()
+                    recovered.append(relative)
+            for component in staged.iterdir():
+                with _open_directory(component) as fd:
+                    os.fsync(fd)
+    return tuple(destination / relative for relative in recovered)
 
 
 def reassemble_archive(
@@ -181,11 +236,11 @@ def reassemble_archive(
         directory, trusted_keys, expected_identity, cancelled
     ) as (
         snapshot_fd,
-        index,
-        _,
+        files,
     ):
         archive = next(
-            (item for item in index.archives if item.archive_id == archive_id), None
+            (item for item in files.index.archives if item.archive_id == archive_id),
+            None,
         )
         if archive is None:
             raise ArchiveError(
@@ -200,10 +255,7 @@ def reassemble_archive(
             _check_output_path(snapshot_fd, output_fd)
             with _staged_output(
                 output_fd, output_path.name, cancelled, source_fd=snapshot_fd
-            ) as (
-                staging,
-                _,
-            ):
+            ) as (staging, _):
                 return _verify_parts(archive_fd, archive, staging, cancelled)
 
 
@@ -213,37 +265,104 @@ def _verified_snapshot_files(
     trusted_keys: Iterable[str | os.PathLike[str]],
     expected_identity: SnapshotIdentity | None,
     cancelled: Callable[[], bool] | None,
-) -> Iterator[tuple[int, TransportIndex, bytes]]:
+) -> Iterator[tuple[int, _VerifiedSnapshotFiles]]:
     _check_cancelled(cancelled)
     try:
         with _open_directory(Path(directory)) as fd:
             signature = _read_metadata(fd, _SIGNATURE, MAX_SIGNATURE_BYTES)
             message = _read_metadata(fd, _INDEX, _METADATA_LIMIT)
-            signer = _verify_index_signature(
-                message,
-                signature,
-                tuple(_trusted_key(path) for path in trusted_keys),
-                cancelled,
+            index = _authenticate_index(
+                message, signature, trusted_keys, expected_identity, cancelled
             )
-            index = TransportIndex.from_json(message.decode("utf-8"))
-            if index.signing_key_id != signer or index.encrypted_manifest is None:
-                raise ArchiveError(
-                    "The transport index is missing authenticated manifest or signing key metadata."
-                )
-            if expected_identity is not None and index.identity != expected_identity:
-                raise ArchiveError(
-                    "The authenticated snapshot has a different identity."
-                )
             encrypted = _read_metadata(fd, _MANIFEST, _METADATA_LIMIT)
-            if _integrity(encrypted) != index.encrypted_manifest:
-                raise ArchiveError(
-                    "The encrypted snapshot manifest failed integrity verification."
-                )
-            yield fd, index, encrypted
+            _verify_encrypted_manifest(encrypted, index)
+            yield fd, _VerifiedSnapshotFiles(index, message, signature, encrypted)
     except (OSError, ValueError) as error:
         raise ArchiveError(
             f"Snapshot verification failed. {_safe_error(error)}"
         ) from None
+
+
+def _authenticate_index(
+    message: bytes,
+    signature: bytes,
+    trusted_keys: Iterable[str | os.PathLike[str]],
+    expected_identity: SnapshotIdentity | None,
+    cancelled: Callable[[], bool] | None,
+) -> TransportIndex:
+    signer = _verify_index_signature(
+        message,
+        signature,
+        tuple(_trusted_key(path) for path in trusted_keys),
+        cancelled,
+    )
+    index = TransportIndex.from_json(message.decode("utf-8"))
+    if index.signing_key_id != signer or index.encrypted_manifest is None:
+        raise ArchiveError(
+            "The transport index is missing authenticated manifest or signing key metadata."
+        )
+    if expected_identity is not None and index.identity != expected_identity:
+        raise ArchiveError("The authenticated snapshot has a different identity.")
+    return index
+
+
+def _verify_encrypted_manifest(encrypted: bytes, index: TransportIndex) -> None:
+    if _integrity(encrypted) != index.encrypted_manifest:
+        raise ArchiveError(
+            "The encrypted snapshot manifest failed integrity verification."
+        )
+
+
+def _completed_manifest(
+    files: _VerifiedSnapshotFiles,
+    identity_file: str | os.PathLike[str],
+    cancelled: Callable[[], bool] | None,
+) -> SnapshotManifest:
+    manifest = _decrypt_manifest(files.encrypted_manifest, identity_file, cancelled)
+    files.index.validate_against(manifest)
+    return manifest
+
+
+def _archive_directories(
+    snapshot_fd: int,
+    index: TransportIndex,
+    selection: set[ComponentId] | None = None,
+) -> Iterator[tuple[TransportArchive, int]]:
+    components: dict[ComponentId, list[TransportArchive]] = {}
+    for archive in index.archives:
+        components.setdefault(archive.component_id, []).append(archive)
+    if selection is None:
+        _check_entries(
+            snapshot_fd,
+            {_INDEX, _SIGNATURE, _MANIFEST, *map(str, components)},
+            "snapshot",
+        )
+    elif not selection.issubset(components):
+        raise ArchiveError("A requested component is absent from the signed snapshot.")
+    for component, archives in components.items():
+        if selection is not None and component not in selection:
+            continue
+        with _child_directory(snapshot_fd, str(component)) as component_fd:
+            _check_entries(
+                component_fd,
+                {str(archive.archive_id) for archive in archives},
+                "snapshot component",
+            )
+            for archive in archives:
+                with _child_directory(
+                    component_fd, str(archive.archive_id)
+                ) as archive_fd:
+                    yield archive, archive_fd
+
+
+def _verify_snapshot_parts(
+    snapshot_fd: int,
+    index: TransportIndex,
+    cancelled: Callable[[], bool] | None,
+) -> None:
+    for archive, archive_fd in _archive_directories(snapshot_fd, index):
+        _verify_parts(archive_fd, archive, None, cancelled)
+    _check_cancelled(cancelled)
 
 
 def _encrypt_manifest(

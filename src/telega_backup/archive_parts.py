@@ -8,7 +8,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
@@ -19,6 +19,7 @@ from .archive import (
     ArchiveError,
     _check_cancelled,
     _check_new_output,
+    _check_output_path,
     _fd_path,
     _open_directory,
 )
@@ -73,9 +74,9 @@ def split_archive(
                         stream,
                         size,
                         part,
+                        cancelled,
                         part_digest.update,
                         archive_digest.update,
-                        cancelled,
                     )
                     _sync_file(part)
                 parts.append(
@@ -112,6 +113,9 @@ def _verify_parts(
     archive: TransportArchive,
     destination: BinaryIO | None,
     cancelled: Callable[[], bool] | None,
+    *,
+    part_output: Callable[[TransportPart], AbstractContextManager[BinaryIO]]
+    | None = None,
 ) -> ArchiveIntegrity:
     """Use the order from a record already verified by the snapshot reader."""
     original = os.fstat(archive_fd)
@@ -131,14 +135,17 @@ def _verify_parts(
             if before.st_size != part.integrity.size_bytes:
                 raise ArchiveError(f"Part {part.index} has the wrong size.")
             digest = hashlib.sha256()
-            _copy_exact(
-                stream,
-                before.st_size,
-                destination,
-                digest.update,
-                archive_digest.update,
-                cancelled,
-            )
+            with (
+                part_output(part) if part_output else nullcontext(destination) as output
+            ):
+                _copy_exact(
+                    stream,
+                    before.st_size,
+                    output,
+                    cancelled,
+                    digest.update,
+                    archive_digest.update,
+                )
             if stream.read(1) or not _same_version(before, os.fstat(stream.fileno())):
                 raise ArchiveError(f"Part {part.index} changed during verification.")
             if digest.hexdigest() != part.integrity.sha256:
@@ -158,17 +165,16 @@ def _copy_exact(
     source: BinaryIO,
     remaining: int,
     destination: BinaryIO | None,
-    update_part: Callable[[bytes], None],
-    update_archive: Callable[[bytes], None],
     cancelled: Callable[[], bool] | None,
+    *update_digests: Callable[[bytes], None],
 ) -> None:
     while remaining:
         _check_cancelled(cancelled)
         chunk = source.read(min(_CHUNK_SIZE, remaining))
         if not chunk:
             raise ArchiveError("Archive data ended before the expected byte count.")
-        update_part(chunk)
-        update_archive(chunk)
+        for update in update_digests:
+            update(chunk)
         if destination is not None:
             destination.write(chunk)
         remaining -= len(chunk)
@@ -229,10 +235,15 @@ def _sync_file(file: BinaryIO) -> None:
 
 @contextmanager
 def _staged_directory(
-    output: Path, cancelled: Callable[[], bool] | None
+    output: Path,
+    cancelled: Callable[[], bool] | None,
+    *,
+    source_fd: int | None = None,
 ) -> Iterator[Path]:
     _check_cancelled(cancelled)
     with _open_directory(output.parent.resolve(strict=True)) as output_fd:
+        if source_fd is not None:
+            _check_output_path(source_fd, output_fd)
         _check_new_output(output_fd, output.name)
         staged = Path(
             tempfile.mkdtemp(prefix=".telega-backup-", dir=_fd_path(output_fd))
@@ -242,6 +253,8 @@ def _staged_directory(
             yield staged
             with _open_directory(staged) as stage_fd:
                 os.fsync(stage_fd)
+            if source_fd is not None:
+                _check_output_path(source_fd, output_fd)
             _check_cancelled(cancelled)
             _rename_new_directory(output_fd, staged.name, output.name)
             published = True
