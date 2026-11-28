@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M02-002
+
+- Add bounded Telegram document transfers, private-channel validation and typed upload outcomes.
+- Add an optional pinned local Bot API service and isolated document cache for Compose and Dockge.
+- Document Telegram receipts, cold retrieval, cache ownership and recovery limits.
+
 ## 0.0.1 — M02-001
 
 - Define provider capabilities, streaming object sessions and typed transfer states and failures.

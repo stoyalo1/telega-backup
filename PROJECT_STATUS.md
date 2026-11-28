@@ -70,7 +70,13 @@ The project owner on GitHub is `Stoyalo1`.
 
 - The local provider streams and verifies signed version 1 objects, publishes snapshots without overwriting, and discovers and recovers them after loss of local application state. [Storage providers](docs/storage-providers.md)
 - The local suite passed 225 tests on Python 3.12.16. The non-root AMD64 image passed independent discovery, verified object download, and full and selective recovery in a fresh process.
-- Remote catalog discovery, independent checkpoints and persistent transfer receipts are documented for future implementation. Awaiting project manager review.
+- Published. Hosted CI passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46113026157)
+
+## M02-002
+
+- The Telegram adapter transfers signed version 1 documents to an approved private channel and records object receipts. The optional Compose service runs the official Bot API in local mode. [Telegram storage](docs/telegram-storage.md)
+- On Python 3.12.16, 140 targeted tests passed, including 36 mocked Telegram cases. Both AMD64 images built, and the non-root API server responded on a disposable internal Docker network. Live delivery, independent remote retrieval and live restore remain unverified.
+- Awaiting project manager review.
 
 ## Remaining verification tasks
 

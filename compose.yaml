@@ -1,18 +1,85 @@
 name: telega-backup
 
+x-telega-backup: &telega-backup
+  image: telega-backup:0.0.1
+  build: .
+  pull_policy: never
+  init: true
+
 services:
   telega-backup:
+    <<: *telega-backup
     profiles: [cli]
-    image: telega-backup:0.0.1
-    build: .
-    pull_policy: never
-    init: true
     restart: unless-stopped
     volumes:
       - config:/config
       - data:/data
       - staging:/staging
     # Port 8765 is reserved for the future dashboard.
+
+  telega-backup-telegram:
+    <<: *telega-backup
+    profiles: [telegram-cli]
+    networks: [telegram-internal]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - config:/config:ro
+      - data:/data
+      - staging:/staging
+      - telegram-documents:/telegram/documents:ro
+    secrets: [telegram-bot-token]
+    environment:
+      TELEGA_TELEGRAM_ENDPOINT: http://telegram-bot-api-internal:8081
+      TELEGA_TELEGRAM_TIMEOUT: ${TELEGA_TELEGRAM_TIMEOUT:-900}
+      TELEGA_TELEGRAM_CHAT_ID: ${TELEGA_TELEGRAM_CHAT_ID:-}
+      TELEGA_TELEGRAM_TOKEN_FILE: /run/secrets/telegram-bot-token
+      TELEGA_TELEGRAM_CACHE_DIR: /telegram/documents
+      TELEGA_TELEGRAM_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
+    tmpfs: [/tmp:rw,noexec,nosuid,nodev,mode=1777]
+
+  telegram-bot-api:
+    profiles: [telegram]
+    image: telega-telegram-bot-api:10.3-r1
+    build: ./docker/telegram-api
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none
+    networks:
+      telegram-internal:
+        aliases: [telegram-bot-api-internal]
+      telegram-egress:
+        gw_priority: 1
+    secrets: [telegram-api-id, telegram-api-hash, telegram-bot-token]
+    environment:
+      TELEGRAM_BOT_API_BIND_HOST: telegram-bot-api-internal
+      TELEGRAM_BOT_API_WORK_DIR: ${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
+      TELEGRAM_BOT_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
+      TELEGRAM_BOT_API_TEMP_DIR: ${TELEGRAM_BOT_API_TEMP_DIR:-/telegram/tmp}
+    volumes:
+      - telegram-work:${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
+      - telegram-files:${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
+      - telegram-temp:${TELEGRAM_BOT_API_TEMP_DIR:-/telegram/tmp}
+      - telegram-documents:/telegram/documents
+
+networks:
+  telegram-internal:
+    internal: true
+  telegram-egress: {}
+
+secrets:
+  telegram-api-id:
+    file: ${TELEGRAM_API_ID_FILE:-./.secrets/telegram-api-id}
+  telegram-api-hash:
+    file: ${TELEGRAM_API_HASH_FILE:-./.secrets/telegram-api-hash}
+  telegram-bot-token:
+    file: ${TELEGRAM_BOT_TOKEN_FILE:-./.secrets/telegram-bot-token}
 
 volumes:
   config:
@@ -21,3 +88,11 @@ volumes:
     name: ${TELEGA_BACKUP_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}
   staging:
     name: ${TELEGA_BACKUP_STAGING_VOLUME:-${COMPOSE_PROJECT_NAME}_staging}
+  telegram-work:
+    name: ${TELEGRAM_BOT_API_WORK_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-work}
+  telegram-files:
+    name: ${TELEGRAM_BOT_API_FILES_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-files}
+  telegram-temp:
+    name: ${TELEGRAM_BOT_API_TEMP_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-temp}
+  telegram-documents:
+    name: ${TELEGRAM_BOT_API_DOCUMENTS_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-documents}

@@ -44,6 +44,8 @@ Compare storage and memory using actually allocated synthetic data and identical
 
 Run `uv run --locked pytest tests/integration/test_storage_provider.py` for changes to provider transfers. Tests use disposable snapshots and check stored-byte verification, bounded downloads, full and selective recovery after original state loss, corrupted or substituted objects, cancellation, storage limits and publication uncertainty. Run the affected archive and staging regression suites when their shared code changes.
 
+Run `uv run --locked pytest tests/integration/test_telegram_storage.py` for changes to the Telegram adapter. The suite mocks API responses and uses generated age ciphertext. It covers private destination checks, retry limits, ambiguous sends, cancellation, file-path protection, redaction, staging and cache limits, and cold-cache verification states. Validate the optional Compose profiles and pinned Bot API image offline. Live tests need separately authorized test credentials and a dedicated test channel.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

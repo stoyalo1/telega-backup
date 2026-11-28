@@ -11,5 +11,7 @@
 - Keep signing keys and registered application secrets outside selected sources. Reject selected secret aliases and hard links, and maintain an explicit inventory of protected files.
 - Stage with owner-only access and filesystem locks. Clean only marked, inactive temporary jobs with recognized entries on the staging mount. Preserve original data, unknown artifacts and completed snapshots.
 - Verify integrity before atomic publication. Surface an uncertain state and preserve the visible result when the final directory synchronization fails.
+- Give the dedicated Telegram bot posting rights only in its approved private channel. Protect its token, application credentials and transfer receipts. Keep the local Bot API listener on a private bridge and omit credential-bearing requests and local paths from logs.
+- Treat Telegram acknowledgement, cache verification, independent retrieval and a tested restore as separate evidence. Inspect uncertain uploads before resubmitting. Keep independently recoverable copies and prohibit automatic remote deletion.
 
 The [threat model](docs/threat-model.md) records the protections, trust assumptions and open risks.

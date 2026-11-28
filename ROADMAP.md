@@ -46,4 +46,8 @@ Stream encrypted data into version 1 parts, enforce staging and resource limits,
 
 ## M02-001 — Storage providers
 
-Define provider capabilities and transferable signed objects. Implement and verify a local reference store with independent recovery. Record the remote catalog and future job persistence design. [Storage providers](docs/storage-providers.md)
+Define provider capabilities and transferable signed objects. Implement and verify a local reference store with independent recovery. The published commit passed hosted CI. [Storage providers](docs/storage-providers.md)
+
+## M02-002 — Telegram storage foundation
+
+Transfer signed objects through the optional self-hosted Bot API, record object receipts and document both cache and independent retrieval evidence. Catalog publication remains assigned to a later milestone. [Telegram storage](docs/telegram-storage.md)

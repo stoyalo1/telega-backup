@@ -55,10 +55,14 @@ The second command enables file logging on the `/data` volume. The image configu
 
 Keep the full checkout in its own directory under Dockge's configured stacks directory so `compose.yaml` can build from the adjacent `Dockerfile` and source. Scan the stacks directory in Dockge, then run the one-shot Compose commands from the checkout on the Docker host. Leave the `cli` profile inactive for regular stack startup. [Dockge stack management](https://github.com/louislam/dockge#can-i-manage-existing-stacks)
 
+### Optional Telegram Bot API
+
+The `telegram` profile adds a self-hosted local Bot API server, and the `telegram-cli` profile adds an application container connected to its private bridge. Provision separate secret files, dedicated volumes and an approved test channel before enabling these profiles. [Telegram installation](telegram-storage.md#install-with-docker-compose-or-dockge)
+
 ## Architecture targets
 
 The pinned base images provide both `linux/amd64` and `linux/arm64`. Build on the target platform or use a builder that already supports that platform. Verify the CLI on an ARM64 host or with existing emulation to record an ARM64 runtime result separately from the build. [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
 
 Portable export, import and complete and selective recovery passed in the non-root AMD64 image with disposable data. ARM64 build and runtime recovery verification remain pending.
 
-The planned application, privileged backup worker and Telegram Bot API roles are described in the [architecture notes](architecture.md#deployment-boundaries).
+The application, future privileged backup worker and optional Telegram Bot API roles are documented in the architecture notes. [Deployment boundaries](architecture.md#deployment-boundaries)

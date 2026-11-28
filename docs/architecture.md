@@ -27,6 +27,7 @@ telega-backup/
 - `telega_backup.snapshot` publishes and verifies signed local snapshots and prepares validated TAR payloads for disposable recovery. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
 - `telega_backup.portable_export` streams signed objects into an optional plain TAR and verifies a staged import using the original signature, signed IDs and checksums.
 - `telega_backup.storage_provider` defines opaque object references, transfer sessions and provider capabilities. `telega_backup.local_storage` publishes reference snapshots and `telega_backup.snapshot_transfer` transfers version 1 objects and prepares verified recovery payloads. [Provider design](storage-providers.md)
+- `telega_backup.telegram_storage` maps signed objects to bot-scoped document receipts. Its bounded HTTP client handles definite rejections and uncertain acknowledgements separately. [Telegram storage](telegram-storage.md)
 
 ## Hybrid snapshots
 
@@ -64,10 +65,10 @@ Later milestones should keep machine-specific configuration out of the package a
 
 The non-root application container provides `/config`, `/data` and `/staging` through named volumes. Its Debian runtime includes GNU TAR. The CLI runs on demand, and port `8765` is reserved for the future dashboard. [Non-root archive limitations](backup-format.md#experimental-local-tar-capture)
 
-Future deployments separate these roles:
+Deployment roles are separated as follows.
 
 - **Application** owns configuration and coordinates work requests. The future dashboard runs at this boundary with application-level permissions.
 - **Privileged backup worker** performs explicitly authorized operations on selected filesystems, containers and service data. Its separate identity limits privileged access to the work it is assigned.
-- **Telegram Bot API service** handles Telegram transfers through a separate service boundary. It receives transfer inputs from the application and uses credentials from a protected mechanism.
+- **Telegram Bot API service** is an optional unprivileged container on a private bridge with separate outbound access. The application writes multipart streams and reads only the dedicated document cache mount. API working state and temporary files stay on server-only volumes. [Telegram deployment](telegram-storage.md#install-with-docker-compose-or-dockge)
 
-Processes can emit to Docker logs for collection or write to distinct log directories. File rotation is local to each process. Diagnostic reports carry directory metadata and recent log timestamps and severity for sharing across these boundaries.
+Application processes can emit to Docker logs or use private file rotation. The Telegram API container disables access logs and Docker log collection to protect the token-bearing HTTP routes.
