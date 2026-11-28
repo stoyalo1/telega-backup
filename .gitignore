@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+*credentials*
+*secret*
+
+# Editors and operating systems
+.DS_Store
+.vscode/*.code-workspace
+
+# Detailed local development reports; preserve historical files outside publication
+/*-completion-report.md
+/docs/*-completion-report.md
