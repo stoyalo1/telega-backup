@@ -28,6 +28,10 @@ Regression tests use synthetic fixtures for incorrect metadata, console failures
 
 The pytest suite checks log levels and formats, rotation and file failures, redaction, diagnostic safety and CLI compatibility. `tests/conftest.py` supplies disposable nested trees, empty files and directories, binary and Unicode fixtures, permissions, a relative symbolic link and synthetic credentials for reuse in future tests.
 
+## Archive and manifest tests
+
+Run `uv run --locked pytest tests/integration/test_archive.py tests/integration/test_manifests.py` for format and capture changes. Archive tests use GNU TAR to extract into disposable Linux directories, compare contents and metadata, and exercise interrupted and incomplete captures and output conflicts. ACL tests need `setfacl`, `getfacl` and filesystem support. Pytest reports skips for unavailable metadata features.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

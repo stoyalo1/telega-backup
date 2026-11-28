@@ -25,6 +25,7 @@ ENV PATH="/opt/telega-backup/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1
 WORKDIR /data
 USER 10001:10001
+RUN tar --version | grep -q '^tar (GNU tar) '
 STOPSIGNAL SIGTERM
 
 ENTRYPOINT ["telega-backup"]

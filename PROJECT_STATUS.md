@@ -33,8 +33,14 @@ The project owner on GitHub is `Stoyalo1`.
 ## M00-005
 
 - The owner combined the original M00-005, M00-006 and M00-007 into the final foundation task.
-- Logging, shareable CLI diagnostics and reusable synthetic fixtures are implemented. The foundation awaits project manager review. [Logging and diagnostics](docs/diagnostics.md)
-- All 37 local tests passed on Python 3.12.16. The installed diagnostics command and private file logging passed in the non-root AMD64 image. Hosted M00-005 verification awaits publication.
+- Logging, shareable CLI diagnostics and reusable synthetic fixtures are published. [Logging and diagnostics](docs/diagnostics.md)
+- All 37 local tests passed on Python 3.12.16. The installed diagnostics command and private file logging passed in the non-root AMD64 image. Both hosted Python jobs and the secret scan passed for the published commit. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46098251232)
+
+## M01-001
+
+- The owner approved hybrid component-based snapshots. The version 1 format and typed manifests cover the repository, server, snapshot and component hierarchy, application consistency groups, archive parts and dependency references. [Backup format](docs/backup-format.md)
+- Experimental TAR capture uses disposable synthetic data. Capture handles SIGINT and SIGTERM and publishes complete archives with owner-only access. The Linux AMD64 image passed an independent archive extraction smoke test using its existing non-root user.
+- The revised milestone awaits project manager review. Production capture coordination, recovery, compression, encryption, splitting and storage integration remain deferred.
 
 ## Remaining verification tasks
 
@@ -44,4 +50,4 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## Foundation scope
 
-The development environment, hooks, CI and Docker deployment support foundation work. Backup, restore, database and Telegram integration are deferred. Use the software with disposable test data.
+The development environment, hooks, CI and Docker deployment support foundation work. Use the software with disposable test data.

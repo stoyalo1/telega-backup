@@ -20,6 +20,10 @@ The CI workflow and Dependabot configuration are published. The hosted CI matrix
 
 The CLI image and Compose configuration passed local AMD64 smoke checks, and the published commit passed hosted CI. ARM64 build and runtime checks remain open.
 
-## M00-005 — Combined foundation review
+## M00-005 — Published and verified on GitHub
 
-The owner combined the original M00-005, M00-006 and M00-007 into this task. It covers logging and diagnostics, reusable synthetic fixtures and the final foundation review. M01 entry follows project manager review and a separate assignment.
+The owner combined the original M00-005, M00-006 and M00-007 into this task. Logging, diagnostics and reusable synthetic fixtures are published. The hosted CI matrix and secret scan passed.
+
+## M01-001 — Hybrid snapshots and archive foundation
+
+Specify full, immutable component-based recovery points and implement versioned manifests and local TAR capture for synthetic data. Application consistency groups and dependency metadata establish the recovery relationships. The format leaves room for future incremental and differential backups, deduplication, multiple servers and storage providers. The local implementation awaits project manager review.

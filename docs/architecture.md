@@ -1,11 +1,11 @@
-# Foundation Architecture
+# Architecture
 
-M00-001 establishes a small Python package and command-line entry point only.
+The project foundation provides a small Python package and command-line entry point for Linux.
 
 ```text
 telega-backup/
 ├── src/telega_backup/  # importable application package
-├── tests/              # foundation smoke tests
+├── tests/              # smoke and synthetic filesystem tests
 ├── docs/               # requirements and architecture
 ├── scripts/            # local validation helpers
 └── config/             # operator-facing examples
@@ -18,8 +18,18 @@ telega-backup/
 - `src/telega_backup/__init__.py`: package metadata.
 - `telega_backup.logging_setup` and `telega_backup.redaction` configure console and rotating file output with credential redaction.
 - `telega_backup.diagnostics` collects an allowlisted report for CLI and future dashboard use.
+- `telega_backup.manifests` defines the repository, server and snapshot identity, protected snapshot and archive content records, and the minimal external transport index. It validates state, identifiers and recovery relationships using the standard library.
+- `telega_backup.archive` creates private local TAR payloads from an explicitly selected synthetic source directory. GNU TAR streams into a staging file with SHA-256 and byte counting. Header and capture checks precede atomic publication without overwriting another file.
 
-Future backup, restore, database, Docker, storage, encryption, scheduling, and transfer implementations should use separate modules rather than expanding the CLI module.
+## Hybrid snapshots
+
+A repository groups servers. Each server has immutable full recovery points made up of components and their independently recoverable archives. Component consistency groups capture application coordination. Dependency edges describe application recovery order within a snapshot. The protected manifest validates references and rejects dependency cycles. Snapshot states distinguish planned or running work, unsuccessful captures and completed recovery points.
+
+## Archive pipeline
+
+The TAR engine supplies the payload and its integrity fields. Later stages can consume archive bytes for envelope construction, Zstandard compression, age encryption and optional splitting. The external index describes opaque archive and part identities and ciphertext integrity. Storage providers, including a future Telegram adapter, map those objects to their own storage. Recovery uses trusted metadata and standard Linux tools. [Backup format](backup-format.md)
+
+The engine reads a live filesystem. Snapshot publication, application coordination and database consistency guarantees belong to future worker and publication stages.
 
 ## Deferred architecture
 
@@ -27,7 +37,7 @@ Later milestones should keep machine-specific configuration out of the package a
 
 ## Deployment boundaries
 
-M00-004 packages the CLI as a non-root application container with `/config`, `/data` and `/staging` available through named volumes. The CLI runs on demand, and port `8765` is reserved for the future dashboard. Backup functionality remains deferred.
+The non-root application container provides `/config`, `/data` and `/staging` through named volumes. Its Debian runtime includes GNU TAR. The CLI runs on demand, and port `8765` is reserved for the future dashboard. [Non-root archive limitations](backup-format.md#experimental-local-tar-capture)
 
 Future deployments separate these roles:
 

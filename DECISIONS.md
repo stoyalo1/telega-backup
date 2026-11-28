@@ -21,3 +21,4 @@
 - **DEC-019:** Run the Ruff and mypy Git hooks through `uv run --locked` so they share the development tool versions in `uv.lock` with manual checks.
 - **DEC-020:** The owner consolidated the original M00-005, M00-006 and M00-007 into M00-005 for logging, diagnostics, essential test infrastructure and the final foundation review.
 - **DEC-021:** Use standard-library logging with console output by default and optional per-process file rotation. Share diagnostic directory metadata and recent log timestamps and severity.
+- **DEC-022** — The owner approved hybrid component-based snapshots. A repository contains servers, and each server's completed snapshots are immutable recovery points. Components contain independently recoverable archives and can share application consistency groups and recovery dependencies. Version 1 uses full snapshots and a provider-independent format. Telegram can serve as a storage provider. [Backup format](docs/backup-format.md)

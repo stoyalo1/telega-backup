@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M01-001
+
+- Define the approved hybrid snapshot format with independently recoverable archives, protected metadata and minimal transport indexes.
+- Add versioned manifests for snapshot states, archive identities, consistency groups and component dependencies, with structural and reference validation.
+- Add an experimental owner-only GNU TAR capture command and clean cancellation. Verify independent extraction, Linux metadata, sparse files and checksums, including a non-root Docker smoke test.
+
 ## 0.0.1 — M00-005
 
 - Add configurable console and rotating file logs with UTC timestamps and credential redaction.

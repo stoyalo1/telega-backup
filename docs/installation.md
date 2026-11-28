@@ -1,6 +1,6 @@
 # Docker installation
 
-Telega Backup 0.0.1 is a CLI foundation for use with disposable test data. Backup functionality is not implemented.
+Telega Backup 0.0.1 provides an experimental CLI for disposable test data.
 
 ## Build and check the image
 
@@ -13,6 +13,8 @@ docker run --rm --init telega-backup:0.0.1 --check
 ```
 
 The CLI should report `telega-backup 0.0.1` and `Telega Backup foundation: ready`. The readiness message verifies the installed CLI. The image uses a locked uv install on Python 3.12 slim Debian and runs as the dedicated UID and GID `10001`.
+
+The runtime includes GNU TAR for `create-test-archive`. Use synthetic sources owned by the container account and a writable output directory outside the source. [Capture usage and metadata limits](backup-format.md#experimental-local-tar-capture)
 
 ## Run with Docker Compose
 
