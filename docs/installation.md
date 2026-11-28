@@ -14,7 +14,9 @@ docker run --rm --init telega-backup:0.0.1 --check
 
 The CLI should report `telega-backup 0.0.1` and `Telega Backup foundation: ready`. The readiness message verifies the installed CLI. The image uses a locked uv install on Python 3.12 slim Debian and runs as the dedicated UID and GID `10001`.
 
-The runtime includes GNU TAR for `create-test-archive`. Use synthetic sources owned by the container account and a writable output directory outside the source. [Capture usage and metadata limits](backup-format.md#experimental-local-tar-capture)
+The Debian Bookworm runtime includes GNU TAR, Zstandard and age. The verified AMD64 image used GNU TAR 1.34, Zstandard 1.5.4 and age 1.1.1. The build installs the Debian packages with their available security updates and checks that the tools run as UID/GID `10001`.
+
+Use synthetic sources owned by the container account and a writable output directory outside the source. Supply only public recipients to the capture container. [Encrypted capture and recovery](recovery-keys.md)
 
 ## Run with Docker Compose
 

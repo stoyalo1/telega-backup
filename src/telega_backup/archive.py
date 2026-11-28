@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, cast
 
@@ -25,6 +26,15 @@ class ArchiveError(RuntimeError):
     """The source could not be captured as a complete archive."""
 
 
+@dataclass(frozen=True)
+class _TarCapture:
+    command: list[str]
+    source_fd: int
+    output_fd: int
+    staging: BinaryIO
+    expected_members: int
+
+
 def create_tar_archive(
     source: str | os.PathLike[str],
     output: str | os.PathLike[str],
@@ -33,6 +43,26 @@ def create_tar_archive(
     cancelled: Callable[[], bool] | None = None,
 ) -> ArchiveIntegrity:
     """Capture one directory and publish a private archive only after success."""
+    with _prepare_tar_capture(source, output, exclusions, cancelled) as capture:
+        integrity = _write_tar(
+            capture.command,
+            capture.source_fd,
+            capture.output_fd,
+            capture.staging,
+            cancelled,
+        )
+        capture.staging.flush()
+        _check_tar_members(capture.staging, capture.expected_members, cancelled)
+    return integrity
+
+
+@contextmanager
+def _prepare_tar_capture(
+    source: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    exclusions: Iterable[str],
+    cancelled: Callable[[], bool] | None,
+) -> Iterator[_TarCapture]:
     _check_cancelled(cancelled)
     tar = shutil.which("tar")
     if tar is None:
@@ -49,22 +79,23 @@ def create_tar_archive(
             _open_directory(output_parent) as output_fd,
         ):
             _check_output_path(source_fd, output_fd)
-            if os.path.lexists(_fd_path(output_fd) / output_path.name):
-                raise ArchiveError("The archive output already exists.")
+            _check_new_output(output_fd, output_path.name)
             members = _check_tree(
                 source_fd, "", patterns, os.fstat(output_fd), cancelled
             )
-            return _capture(
-                os.path.abspath(tar),
-                source_fd,
-                output_fd,
-                output_path.name,
-                patterns,
-                members,
-                cancelled,
-            )
-    except FileExistsError as error:
-        raise ArchiveError("The archive output already exists.") from error
+            with _staged_output(
+                output_fd, output_path.name, cancelled, source_fd=source_fd
+            ) as (
+                staging,
+                staging_name,
+            ):
+                yield _TarCapture(
+                    _tar_command(os.path.abspath(tar), patterns, staging_name),
+                    source_fd,
+                    output_fd,
+                    staging,
+                    members,
+                )
     except (OSError, ValueError, RecursionError, tarfile.TarError) as error:
         raise ArchiveError(f"Archive creation failed. {error}") from error
 
@@ -137,21 +168,49 @@ def _check_tree(
     return count
 
 
-def _capture(
-    tar: str,
-    source_fd: int,
+def _check_new_output(output_fd: int, output_name: str) -> None:
+    if os.path.lexists(_fd_path(output_fd) / output_name):
+        raise ArchiveError("The archive output already exists.")
+
+
+@contextmanager
+def _staged_output(
     output_fd: int,
     output_name: str,
-    patterns: tuple[str, ...],
-    expected_members: int,
     cancelled: Callable[[], bool] | None,
-) -> ArchiveIntegrity:
+    *,
+    source_fd: int | None = None,
+) -> Iterator[tuple[BinaryIO, str]]:
     _check_cancelled(cancelled)
+    _check_new_output(output_fd, output_name)
     staging_fd, staging_path = tempfile.mkstemp(
         prefix=".telega-backup-", suffix=".tmp", dir=_fd_path(output_fd)
     )
     staging_name = Path(staging_path).name
-    command = [
+    try:
+        with os.fdopen(staging_fd, "w+b") as staging:
+            yield staging, staging_name
+            staging.flush()
+            os.fsync(staging.fileno())
+            if source_fd is not None:
+                _check_output_path(source_fd, output_fd)
+            _check_cancelled(cancelled)
+            try:
+                os.link(
+                    staging_name,
+                    output_name,
+                    src_dir_fd=output_fd,
+                    dst_dir_fd=output_fd,
+                    follow_symlinks=False,
+                )
+            except FileExistsError as error:
+                raise ArchiveError("The archive output already exists.") from error
+    finally:
+        os.unlink(staging_name, dir_fd=output_fd)
+
+
+def _tar_command(tar: str, patterns: tuple[str, ...], staging_name: str) -> list[str]:
+    return [
         tar,
         "--create",
         "--file=-",
@@ -172,24 +231,6 @@ def _capture(
         "--",
         ".",
     ]
-    try:
-        with os.fdopen(staging_fd, "w+b") as staging:
-            integrity = _write_tar(command, source_fd, output_fd, staging, cancelled)
-            staging.flush()
-            _check_tar_members(staging, expected_members, cancelled)
-            os.fsync(staging.fileno())
-            _check_output_path(source_fd, output_fd)
-            _check_cancelled(cancelled)
-            os.link(
-                staging_name,
-                output_name,
-                src_dir_fd=output_fd,
-                dst_dir_fd=output_fd,
-                follow_symlinks=False,
-            )
-        return integrity
-    finally:
-        os.unlink(staging_name, dir_fd=output_fd)
 
 
 def _write_tar(
@@ -258,33 +299,40 @@ def _check_tar_members(
     """Check the headers and compare the member count with the source walk."""
     staging.seek(0)
     with tarfile.open(fileobj=staging, mode="r:") as archive:
-        root = archive.next()
-        if root is None or root.name != "." or not root.isdir():
-            raise ArchiveError("The archive is missing its relative source root.")
-        count = 1
-        while member := archive.next():
-            _check_cancelled(cancelled)
-            count += 1
-            if not (
-                member.isfile() or member.isdir() or member.issym() or member.islnk()
-            ):
-                raise ArchiveError(f"Unsupported archive file type at {member.name!r}.")
-            if not _relative(member.name) or (
-                member.islnk() and not _relative(member.linkname)
-            ):
-                raise ArchiveError(
-                    "Archive member paths must be relative to the source."
-                )
-            # TarFile retains previously read headers unless explicitly released.
-            archive.members.clear()  # type: ignore[attr-defined]
+        count = _validate_member_headers(archive, cancelled)
         staging.seek(archive.offset)
         end_marker = bytes(2 * tarfile.BLOCKSIZE)
         if staging.read(len(end_marker)) != end_marker:
             raise ArchiveError("The TAR end marker is missing or incomplete.")
-        if count != expected_members:
-            raise ArchiveError(
-                f"TAR member count {count} differs from the source count {expected_members}."
-            )
+        _validate_member_count(count, expected_members)
+
+
+def _validate_member_headers(
+    archive: tarfile.TarFile, cancelled: Callable[[], bool] | None
+) -> int:
+    root = archive.next()
+    if root is None or root.name != "." or not root.isdir():
+        raise ArchiveError("The archive is missing its relative source root.")
+    count = 1
+    while member := archive.next():
+        _check_cancelled(cancelled)
+        count += 1
+        if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+            raise ArchiveError(f"Unsupported archive file type at {member.name!r}.")
+        if not _relative(member.name) or (
+            member.islnk() and not _relative(member.linkname)
+        ):
+            raise ArchiveError("Archive member paths must be relative to the source.")
+        # TarFile retains previously read headers unless explicitly released.
+        archive.members.clear()  # type: ignore[attr-defined]
+    return count
+
+
+def _validate_member_count(count: int, expected_members: int) -> None:
+    if count != expected_members:
+        raise ArchiveError(
+            f"TAR member count {count} differs from the source count {expected_members}."
+        )
 
 
 def _relative(name: str) -> bool:

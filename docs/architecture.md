@@ -20,6 +20,7 @@ telega-backup/
 - `telega_backup.diagnostics` collects an allowlisted report for CLI and future dashboard use.
 - `telega_backup.manifests` defines the repository, server and snapshot identity, protected snapshot and archive content records, and the minimal external transport index. It validates state, identifiers and recovery relationships using the standard library.
 - `telega_backup.archive` creates private local TAR payloads from an explicitly selected synthetic source directory. GNU TAR streams into a staging file with SHA-256 and byte counting. Header and capture checks precede atomic publication without overwriting another file.
+- `telega_backup.encrypted_archive` reuses TAR capture and atomic publication for encrypted synthetic data. It inspects and hashes the TAR stream, forwards it through Zstandard and age, and records ciphertext integrity. Its verification utility publishes a private TAR on the recovery machine after both subprocesses complete successfully.
 
 ## Hybrid snapshots
 
@@ -27,7 +28,7 @@ A repository groups servers. Each server has immutable full recovery points made
 
 ## Archive pipeline
 
-The TAR engine supplies the payload and its integrity fields. Later stages can consume archive bytes for envelope construction, Zstandard compression, age encryption and optional splitting. The external index describes opaque archive and part identities and ciphertext integrity. Storage providers, including a future Telegram adapter, map those objects to their own storage. Recovery uses trusted metadata and standard Linux tools. [Backup format](backup-format.md)
+The encrypted producer pipes GNU TAR through Zstandard and age to ciphertext staging. Its manifest result provides both payload and ciphertext integrity. Full snapshot envelope packaging and optional splitting are later stages. The external index describes opaque archive and part identities and ciphertext integrity. Storage providers, including a future Telegram adapter, map those objects to their own storage. Recovery uses trusted metadata and standard Linux tools. [Backup format](backup-format.md)
 
 The engine reads a live filesystem. Snapshot publication, application coordination and database consistency guarantees belong to future worker and publication stages.
 

@@ -32,6 +32,8 @@ The pytest suite checks log levels and formats, rotation and file failures, reda
 
 Run `uv run --locked pytest tests/integration/test_archive.py tests/integration/test_manifests.py` for format and capture changes. Archive tests use GNU TAR to extract into disposable Linux directories, compare contents and metadata, and exercise interrupted and incomplete captures and output conflicts. ACL tests need `setfacl`, `getfacl` and filesystem support. Pytest reports skips for unavailable metadata features.
 
+Run `uv run --locked pytest tests/integration/test_encrypted_archive.py` with GNU TAR, Zstandard, age and age-keygen available on `PATH`. CI installs `age`, `zstd` and `acl` on both Python matrix runners. The tests require the encryption utilities and generate disposable recovery identities outside the capture source.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

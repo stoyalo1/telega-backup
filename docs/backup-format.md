@@ -1,6 +1,6 @@
 # Portable backup format version 1
 
-M01-001 implements the hybrid snapshot manifests and experimental GNU TAR capture. The encrypted envelopes, transport layout and manual recovery sequence specify the planned format.
+The hybrid snapshot manifests and experimental GNU TAR capture are implemented. M01-002 streams a synthetic TAR payload through Zstandard and age. The archive envelope and transport layout define the planned snapshot packaging.
 
 ## Hybrid component-based snapshots
 
@@ -31,6 +31,14 @@ In the portable directory layout, the snapshot root is `<repository-id>/<server-
 
 An optional single-file export may bundle the encrypted snapshot record, transport index, public authentication records and ciphertext parts in an outer TAR. Each enclosed archive retains independent recovery. Index placement, exact package layout and truncation detection need review before implementation.
 
+## Experimental encrypted TAR payload
+
+`create-encrypted-test-archive` produces a `.tar.zst.age` containing the selected GNU TAR payload directly. Decrypt and decompress it to recover an ordinary TAR. Protected envelope assembly belongs to snapshot packaging. The capture API returns the generated archive ID, capture time and TAR SHA-256 and byte count as `ArchiveMetadata`, alongside ciphertext `ArchiveIntegrity`. It can also describe the ciphertext as a single part in the existing transport schema. The CLI reports the opaque archive ID and ciphertext integrity.
+
+Capture sends TAR and compressed bytes through pipes. Age writes ciphertext to an owner-only staging file. The engine inspects the streaming TAR for completeness, checks every process, calculates the final ciphertext size and SHA-256, and publishes atomically to a new path. Compression accepts levels 1–19 with a default of 3, and a positive thread count with a default of 2. Working memory varies with the selected Zstandard settings and GNU TAR metadata. [Zstandard CLI documentation](https://manpages.debian.org/bookworm/zstd/zstd.1.en.html)
+
+Use public recipients on the capture machine. Run `verify-encrypted-test-archive` on a trusted recovery machine with the identity file and a private scratch directory. It stages the TAR with owner-only permissions and publishes after age and Zstandard both succeed. Inspect the resulting TAR before extracting it. [Recovery keys and commands](recovery-keys.md)
+
 ## JSON manifests and privacy
 
 Records are UTF-8 JSON objects. The shared header is `manifest_kind`, `manifest_version`, `archive_format_version`, `repository_id`, `server_id` and `snapshot_id`. Both versions start at integer `1`. UUIDs use lowercase canonical form, integrity sizes are positive integer bytes, and SHA-256 digests use 64 lowercase hexadecimal digits. Timestamps use ISO 8601 UTC ending in `Z`, with up to six fractional digits.
@@ -53,7 +61,7 @@ SHA-256 verifies bytes against known digests. Trusted metadata must bind the for
 
 An unsigned checksum can be replaced alongside the data it describes. Age authenticates ciphertext during decryption, and anyone with the recipient public key can encrypt a replacement. Establish backup origin through an authenticated catalog or a signature verified with a trusted signing key. The authentication format, signed bytes, trust roots and key rotation remain open. Preserve original metadata bytes for authentication when the review defines what is signed.
 
-## Proposed manual recovery
+## Proposed snapshot envelope recovery
 
 Use a trusted backup record, Bash, GNU TAR, age, Zstandard and coreutils. For application recovery, identify the component's consistency group and dependencies in the protected snapshot record. Check the record's state and identity before relying on it. Use a fresh private scratch directory, select the desired archive, and obtain its exact part list from the authenticated index. In this two-part example, compare each size and digest with its index entry before concatenating the parts.
 
@@ -75,8 +83,13 @@ sha256sum -- "$work/archive.age"
 Compare the assembled size and digest with the authenticated ciphertext record. Continue after a match and stop on any tool error. Inspect the envelope listing and require exactly the two expected regular files.
 
 ```bash
-age --decrypt --identity "$identity" --output "$work/archive.tar.zst" "$work/archive.age"
-zstd --decompress "$work/archive.tar.zst" -o "$work/archive.tar"
+if (set -o pipefail; age --decrypt --identity "$identity" "$work/archive.age" | zstd -dc) \
+    > "$work/.archive.tar"; then
+  mv -- "$work/.archive.tar" "$work/archive.tar"
+else
+  rm -f -- "$work/.archive.tar"
+  exit 1
+fi
 tar --list --verbose --file "$work/archive.tar"
 ```
 
@@ -119,4 +132,4 @@ Capture streams bytes in fixed-size chunks, with additional GNU TAR memory for d
 
 - Version 1 readers reject malformed records and unsupported versions. They may ignore optional unknown fields. Additive fields must preserve existing recovery semantics. Use an explicit new version for incompatible fields or recovery semantics and retain support for published versions. The hybrid layout supersedes the unpublished backup-ID draft.
 - Future incremental and differential formats need explicit base identities and chain verification. Deduplication must preserve identity, integrity and recovery boundaries. Repository and server identity already give a scope for multiple servers. Additional providers can reuse the format.
-- Review sender authentication, catalog trust, snapshot metadata encryption and signing, key rotation, and the exact single-file package layout before implementing them. Privileged recovery and application quiescing policies also need review.
+- Review sender authentication, catalog trust, snapshot metadata packaging and signing, and the exact single-file export layout before implementing them. Privileged recovery and application quiescing policies also need review.

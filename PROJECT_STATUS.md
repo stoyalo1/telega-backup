@@ -40,7 +40,13 @@ The project owner on GitHub is `Stoyalo1`.
 
 - The owner approved hybrid component-based snapshots. The version 1 format and typed manifests cover the repository, server, snapshot and component hierarchy, application consistency groups, archive parts and dependency references. [Backup format](docs/backup-format.md)
 - Experimental TAR capture uses disposable synthetic data. Capture handles SIGINT and SIGTERM and publishes complete archives with owner-only access. The Linux AMD64 image passed an independent archive extraction smoke test using its existing non-root user.
-- The revised milestone awaits project manager review. Production capture coordination, recovery, compression, encryption, splitting and storage integration remain deferred.
+- Published. Both hosted Python jobs and the secret scan passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46102461993)
+
+## M01-002
+
+- Streaming Zstandard compression and native age encryption are implemented for synthetic TAR payloads. The producer accepts public recipients, records SHA-256 and size, and publishes complete ciphertext atomically. [Backup format](docs/backup-format.md)
+- Independent recovery passed locally and in the non-root Debian AMD64 image. The CI workflow now provisions the archive utilities on both Python versions. Hosted verification awaits publication.
+- Recovery identity handling and key rotation are documented. Snapshot packaging, sender authentication, splitting, export and production recovery remain future work. [Recovery keys](docs/recovery-keys.md)
 
 ## Remaining verification tasks
 

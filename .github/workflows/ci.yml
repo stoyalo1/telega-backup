@@ -44,6 +44,17 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked
 
+      - name: Install archive test utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl age zstd
+          tar --version
+          zstd --version
+          age --version
+          for utility in age-keygen getfacl setfacl; do
+            command -v "$utility"
+          done
+
       - name: Run pytest
         run: uv run --locked pytest
 

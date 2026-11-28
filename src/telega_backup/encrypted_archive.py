@@ -1,0 +1,373 @@
+"""Streaming encryption and local verification for synthetic TAR payloads."""
+
+import hashlib
+import os
+import re
+import selectors
+import shutil
+import stat
+import subprocess  # nosec B404
+import tarfile
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import BinaryIO, Self, cast
+from uuid import uuid4
+
+from .archive import (
+    _CANCELLATION_INTERVAL,
+    _CHUNK_SIZE,
+    ArchiveError,
+    _check_cancelled,
+    _fd_path,
+    _open_directory,
+    _prepare_tar_capture,
+    _staged_output,
+    _validate_member_count,
+    _validate_member_headers,
+)
+from .manifests import (
+    ArchiveId,
+    ArchiveIntegrity,
+    ArchiveMetadata,
+    ComponentId,
+    PartId,
+    TransportArchive,
+    TransportPart,
+)
+
+DEFAULT_COMPRESSION_LEVEL = 3
+DEFAULT_COMPRESSION_THREADS = 2
+_X25519_RECIPIENT = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+_TAR_END_BLOCK = bytes(tarfile.BLOCKSIZE)
+
+
+@dataclass(frozen=True)
+class EncryptedArchive:
+    """Protected payload metadata and the integrity of the encrypted output."""
+
+    archive: ArchiveMetadata
+    ciphertext: ArchiveIntegrity
+
+    def transport_archive(
+        self, component_id: ComponentId, part_id: PartId
+    ) -> TransportArchive:
+        """Describe the unsplit ciphertext in the existing transport schema."""
+        return TransportArchive(
+            component_id,
+            self.archive.archive_id,
+            self.ciphertext,
+            (TransportPart(part_id, 1, self.ciphertext),),
+        )
+
+
+def create_encrypted_archive(
+    source: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    *,
+    recipients: Iterable[str],
+    compression_level: int = DEFAULT_COMPRESSION_LEVEL,
+    compression_threads: int = DEFAULT_COMPRESSION_THREADS,
+    exclusions: Iterable[str] = (),
+    cancelled: Callable[[], bool] | None = None,
+) -> EncryptedArchive:
+    """Capture a TAR, compress it and encrypt it without staging plaintext."""
+    addresses = (recipients,) if isinstance(recipients, str) else tuple(recipients)
+    if not addresses or any(
+        not isinstance(address, str) or _X25519_RECIPIENT.fullmatch(address) is None
+        for address in addresses
+    ):
+        raise ArchiveError("Supply native age X25519 public recipients.")
+    if type(compression_level) is not int or not 1 <= compression_level <= 19:
+        raise ArchiveError("Zstandard compression level must be in the range 1–19.")
+    if type(compression_threads) is not int or compression_threads < 1:
+        raise ArchiveError("Zstandard compression threads must be a positive integer.")
+
+    zstd = _tool("zstd")
+    age = _tool("age")
+    age_options = [
+        option for address in addresses for option in ("--recipient", address)
+    ]
+    with _prepare_tar_capture(source, output, exclusions, cancelled) as capture:
+        with ExitStack() as children:
+            pipeline = _Pipeline(children, cancelled)
+            compressor = pipeline.start(
+                "Zstandard compression",
+                [
+                    zstd,
+                    "-q",
+                    "--compress",
+                    "--stdout",
+                    f"-{compression_level}",
+                    f"-T{compression_threads}",
+                    "-",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            )
+            compressed = cast(BinaryIO, compressor.stdout)
+            pipeline.start(
+                "age encryption",
+                [age, "--encrypt", *age_options, "--", "-"],
+                stdin=compressed,
+                stdout=capture.staging,
+            )
+            compressed.close()
+            tar = pipeline.start(
+                "GNU TAR",
+                capture.command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=_fd_path(capture.source_fd),
+                pass_fds=(capture.source_fd,),
+            )
+            compressor_input = cast(BinaryIO, compressor.stdin)
+            with (
+                selectors.DefaultSelector() as readable,
+                selectors.DefaultSelector() as writable,
+            ):
+                readable.register(cast(BinaryIO, tar.stdout), selectors.EVENT_READ)
+                readable.register(
+                    cast(BinaryIO, tar.stderr), selectors.EVENT_READ, data="warning"
+                )
+                writable.register(compressor_input, selectors.EVENT_WRITE)
+                os.set_blocking(compressor_input.fileno(), False)
+                stream = _TarRelay(
+                    readable, writable, compressor_input.fileno(), pipeline
+                )
+                payload = _audit_stream(stream, capture.expected_members, cancelled)
+            compressor_input.close()
+            pipeline.wait()
+        ciphertext = _file_integrity(capture.staging, cancelled)
+        metadata = ArchiveMetadata(ArchiveId(uuid4()), datetime.now(UTC), payload)
+    return EncryptedArchive(metadata, ciphertext)
+
+
+def decrypt_test_archive(
+    source: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    *,
+    identity_file: str | os.PathLike[str],
+    cancelled: Callable[[], bool] | None = None,
+) -> ArchiveIntegrity:
+    """Verify decryption and decompression on a trusted recovery machine."""
+    age = _tool("age")
+    zstd = _tool("zstd")
+    output_path = Path(output)
+    try:
+        with (
+            _input_file(identity_file, "recovery identity") as identity,
+            _input_file(source, "encrypted archive") as ciphertext,
+            _open_directory(output_path.parent.resolve(strict=True)) as output_fd,
+            _staged_output(output_fd, output_path.name, cancelled) as (staging, _),
+            ExitStack() as children,
+        ):
+            pipeline = _Pipeline(children, cancelled)
+            key_fd = identity.fileno()
+            decryption = pipeline.start(
+                "age decryption",
+                [age, "--decrypt", "--identity", str(_fd_path(key_fd)), "--", "-"],
+                stdin=ciphertext,
+                stdout=subprocess.PIPE,
+                pass_fds=(key_fd,),
+            )
+            compressed = cast(BinaryIO, decryption.stdout)
+            pipeline.start(
+                "Zstandard decompression",
+                [zstd, "-q", "--decompress", "--stdout", "-"],
+                stdin=compressed,
+                stdout=staging,
+            )
+            compressed.close()
+            pipeline.wait()
+            integrity = _file_integrity(staging, cancelled)
+    except (OSError, ValueError) as error:
+        detail = error.strerror if isinstance(error, OSError) else None
+        raise ArchiveError(
+            f"Unable to publish the recovered TAR. {detail or ''}".rstrip()
+        ) from None
+    return integrity
+
+
+@contextmanager
+def _input_file(path: str | os.PathLike[str], label: str) -> Iterator[BinaryIO]:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        raise ArchiveError(f"Unable to open the {label}.") from None
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ArchiveError(f"The {label} must be a regular file.")
+        yield stream
+
+
+def _tool(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise ArchiveError(f"The {name} command is required.")
+    return os.path.abspath(path)
+
+
+class _Pipeline:
+    def __init__(
+        self, children: ExitStack, cancelled: Callable[[], bool] | None
+    ) -> None:
+        self._children = children
+        self._cancelled = cancelled
+        self._stages: list[tuple[str, subprocess.Popen[bytes]]] = []
+
+    def start(
+        self,
+        name: str,
+        command: list[str],
+        *,
+        stdin: int | BinaryIO = subprocess.DEVNULL,
+        stdout: int | BinaryIO,
+        stderr: int = subprocess.DEVNULL,
+        cwd: Path | None = None,
+        pass_fds: tuple[int, ...] = (),
+    ) -> subprocess.Popen[bytes]:
+        self.check()
+        try:
+            # No child diagnostics are logged. An empty PATH also disables age plugins.
+            child = subprocess.Popen(  # nosec B603
+                command,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                cwd=cwd,
+                pass_fds=pass_fds,
+                env={"LC_ALL": "C.UTF-8", "PATH": ""},
+                start_new_session=True,
+                bufsize=0,
+            )
+        except OSError:
+            raise ArchiveError(f"Unable to start {name}.") from None
+        self._children.enter_context(child)
+        self._children.callback(child.kill)
+        self._stages.append((name, child))
+        return child
+
+    def check(self) -> None:
+        _check_cancelled(self._cancelled)
+        for name, child in self._stages:
+            status = child.poll()
+            if status is not None and status != 0:
+                raise ArchiveError(f"{name} failed (exit status {status}).")
+
+    def wait(self) -> None:
+        for _, child in self._stages:
+            while child.poll() is None:
+                self.check()
+                try:
+                    child.wait(timeout=_CANCELLATION_INTERVAL)
+                except subprocess.TimeoutExpired:
+                    continue
+        self.check()
+
+
+class _TarRelay:
+    """Read TAR for inspection while copying the same bytes to Zstandard."""
+
+    def __init__(
+        self,
+        readable: selectors.BaseSelector,
+        writable: selectors.BaseSelector,
+        destination: int,
+        pipeline: _Pipeline,
+    ) -> None:
+        self._readable = readable
+        self._writable = writable
+        self._destination = destination
+        self._pipeline = pipeline
+        self._digest = hashlib.sha256()
+        self._size = 0
+
+    def read(self, size: int) -> bytes:
+        while self._readable.get_map():
+            self._pipeline.check()
+            for key, _ in self._readable.select(_CANCELLATION_INTERVAL):
+                chunk = os.read(key.fd, size)
+                if not chunk:
+                    self._readable.unregister(key.fd)
+                elif key.data == "warning":
+                    raise ArchiveError("GNU TAR reported an incomplete capture.")
+                else:
+                    self._write(chunk)
+                    self._digest.update(chunk)
+                    self._size += len(chunk)
+                    return chunk
+        return b""
+
+    def _write(self, chunk: bytes) -> None:
+        remaining = memoryview(chunk)
+        while remaining:
+            self._pipeline.check()
+            if not self._writable.select(_CANCELLATION_INTERVAL):
+                continue
+            try:
+                written = os.write(self._destination, remaining)
+            except BlockingIOError:
+                continue
+            except BrokenPipeError:
+                self._pipeline.check()
+                raise ArchiveError(
+                    "The compression pipe closed before TAR completed."
+                ) from None
+            remaining = remaining[written:]
+
+    def integrity(self) -> ArchiveIntegrity:
+        return ArchiveIntegrity(self._size, self._digest.hexdigest())
+
+
+class _StreamingTarInfo(tarfile.TarInfo):
+    @classmethod
+    def fromtarfile(cls, archive: tarfile.TarFile) -> Self:
+        try:
+            return super().fromtarfile(archive)
+        except tarfile.EOFHeaderError:  # type: ignore[attr-defined]
+            if archive.fileobj.read(tarfile.BLOCKSIZE) != _TAR_END_BLOCK:
+                raise ArchiveError(
+                    "The second TAR end block is missing or incomplete."
+                ) from None
+            cast(_StreamingTarFile, archive).verified_end = True
+            raise
+
+
+class _StreamingTarFile(tarfile.TarFile):
+    tarinfo = _StreamingTarInfo
+    verified_end = False
+
+
+def _audit_stream(
+    stream: _TarRelay, expected_members: int, cancelled: Callable[[], bool] | None
+) -> ArchiveIntegrity:
+    # The streaming TAR reader uses only read(size) on the relay.
+    with _StreamingTarFile.open(
+        fileobj=cast(BinaryIO, stream), mode="r|", bufsize=64 * 1024
+    ) as archive:
+        count = _validate_member_headers(archive, cancelled)
+        if not archive.verified_end:
+            raise ArchiveError("The TAR end marker is missing or incomplete.")
+        while padding := archive.fileobj.read(_CHUNK_SIZE):
+            if padding.strip(b"\0"):
+                raise ArchiveError("Unexpected data follows the TAR end marker.")
+        _validate_member_count(count, expected_members)
+    return stream.integrity()
+
+
+def _file_integrity(
+    stream: BinaryIO, cancelled: Callable[[], bool] | None
+) -> ArchiveIntegrity:
+    digest = hashlib.sha256()
+    size = 0
+    stream.seek(0)
+    while chunk := stream.read(_CHUNK_SIZE):
+        _check_cancelled(cancelled)
+        digest.update(chunk)
+        size += len(chunk)
+    if not size:
+        raise ArchiveError("The pipeline produced an empty archive.")
+    return ArchiveIntegrity(size, digest.hexdigest())

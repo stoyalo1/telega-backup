@@ -26,4 +26,8 @@ The owner combined the original M00-005, M00-006 and M00-007 into this task. Log
 
 ## M01-001 — Hybrid snapshots and archive foundation
 
-Specify full, immutable component-based recovery points and implement versioned manifests and local TAR capture for synthetic data. Application consistency groups and dependency metadata establish the recovery relationships. The format leaves room for future incremental and differential backups, deduplication, multiple servers and storage providers. The local implementation awaits project manager review.
+Specify full, immutable component-based recovery points and implement versioned manifests and local TAR capture for synthetic data. Application consistency groups and dependency metadata establish the recovery relationships. The format leaves room for future incremental and differential backups, deduplication, multiple servers and storage providers. The published commit passed hosted CI.
+
+## M01-002 — Streaming compression and encryption
+
+Stream GNU TAR payloads through Zstandard and age for synthetic capture. Verify private recovery with standard tools, record encrypted archive integrity, and provide the archive utilities in Docker and CI. The local implementation awaits project manager review.

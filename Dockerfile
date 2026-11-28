@@ -11,6 +11,9 @@ COPY src/telega_backup/ src/telega_backup/
 RUN uv sync --locked --no-dev --no-editable --python /usr/local/bin/python3.12
 
 FROM python-base AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends age zstd \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 telega-backup \
     && useradd --uid 10001 --gid telega-backup --home-dir /data \
         --no-create-home --shell /usr/sbin/nologin telega-backup \
@@ -25,7 +28,8 @@ ENV PATH="/opt/telega-backup/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1
 WORKDIR /data
 USER 10001:10001
-RUN tar --version | grep -q '^tar (GNU tar) '
+RUN tar --version | grep -q '^tar (GNU tar) ' \
+    && zstd --version && age --version
 STOPSIGNAL SIGTERM
 
 ENTRYPOINT ["telega-backup"]

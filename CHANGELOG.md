@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M01-002
+
+- Stream synthetic GNU TAR captures through configurable Zstandard and native age public-key encryption, with manifest integrity records and atomic ciphertext publication.
+- Verify decryption and decompression before publishing a private recovery TAR. Document recovery identity storage and rotation.
+- Provide the archive utilities in Docker and CI. Test independent recovery, pipeline failures, cancellation and fully allocated streaming data.
+
 ## 0.0.1 — M01-001
 
 - Define the approved hybrid snapshot format with independently recoverable archives, protected metadata and minimal transport indexes.
