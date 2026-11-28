@@ -37,6 +37,7 @@ from .manifests import (
     TransportArchive,
     TransportPart,
 )
+from .storage import DEFAULT_BUFFER_SIZE
 
 DEFAULT_COMPRESSION_LEVEL = 3
 DEFAULT_COMPRESSION_THREADS = 2
@@ -80,61 +81,93 @@ def create_encrypted_archive(
     if type(compression_threads) is not int or compression_threads < 1:
         raise ArchiveError("Zstandard compression threads must be a positive integer.")
 
-    zstd = _tool("zstd")
-    age = _tool("age")
     with _prepare_tar_capture(source, output, exclusions, cancelled) as capture:
-        with ExitStack() as children:
-            pipeline = _Pipeline(children, cancelled)
-            compressor = pipeline.start(
-                "Zstandard compression",
-                [
-                    zstd,
-                    "-q",
-                    "--compress",
-                    "--stdout",
-                    f"-{compression_level}",
-                    f"-T{compression_threads}",
-                    "-",
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-            )
-            compressed = cast(BinaryIO, compressor.stdout)
-            pipeline.start(
-                "age encryption",
-                [age, "--encrypt", *age_options, "--", "-"],
-                stdin=compressed,
-                stdout=capture.staging,
-            )
-            compressed.close()
-            tar = pipeline.start(
-                "GNU TAR",
-                capture.command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=_fd_path(capture.source_fd),
-                pass_fds=(capture.source_fd,),
-            )
-            compressor_input = cast(BinaryIO, compressor.stdin)
-            with (
-                selectors.DefaultSelector() as readable,
-                selectors.DefaultSelector() as writable,
-            ):
-                readable.register(cast(BinaryIO, tar.stdout), selectors.EVENT_READ)
-                readable.register(
-                    cast(BinaryIO, tar.stderr), selectors.EVENT_READ, data="warning"
-                )
-                writable.register(compressor_input, selectors.EVENT_WRITE)
-                os.set_blocking(compressor_input.fileno(), False)
-                stream = _TarRelay(
-                    readable, writable, compressor_input.fileno(), pipeline
-                )
-                payload = _audit_stream(stream, capture.expected_members, cancelled)
-            compressor_input.close()
-            pipeline.wait()
+        payload = _stream_encrypted(
+            capture.command,
+            capture.source_fd,
+            capture.expected_members,
+            age_options,
+            compression_level,
+            compression_threads,
+            capture.staging,
+            cancelled,
+        )
         ciphertext = _file_integrity(capture.staging, cancelled)
         metadata = ArchiveMetadata(ArchiveId(uuid4()), datetime.now(UTC), payload)
     return EncryptedArchive(metadata, ciphertext)
+
+
+def _stream_encrypted(
+    command: list[str],
+    source_fd: int,
+    expected_members: int,
+    age_options: list[str],
+    compression_level: int,
+    compression_threads: int,
+    output: BinaryIO | Callable[[bytes], None],
+    cancelled: Callable[[], bool] | None,
+    *,
+    buffer_size: int = DEFAULT_BUFFER_SIZE,
+) -> ArchiveIntegrity:
+    with ExitStack() as children:
+        pipeline = _Pipeline(children, cancelled)
+        compressor = pipeline.start(
+            "Zstandard compression",
+            [
+                _tool("zstd"),
+                "-q",
+                "--compress",
+                "--stdout",
+                f"-{compression_level}",
+                f"-T{compression_threads}",
+                "-",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        compressed = cast(BinaryIO, compressor.stdout)
+        age = pipeline.start(
+            "age encryption",
+            [_tool("age"), "--encrypt", *age_options, "--", "-"],
+            stdin=compressed,
+            stdout=subprocess.PIPE if callable(output) else output,
+        )
+        compressed.close()
+        tar = pipeline.start(
+            "GNU TAR",
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=_fd_path(source_fd),
+            pass_fds=(source_fd,),
+        )
+        compressor_input = cast(BinaryIO, compressor.stdin)
+        with (
+            selectors.DefaultSelector() as readable,
+            selectors.DefaultSelector() as writable,
+        ):
+            readable.register(cast(BinaryIO, tar.stdout), selectors.EVENT_READ)
+            readable.register(
+                cast(BinaryIO, tar.stderr), selectors.EVENT_READ, "warning"
+            )
+            writable.register(compressor_input, selectors.EVENT_WRITE)
+            os.set_blocking(compressor_input.fileno(), False)
+            stream = _TarRelay(
+                readable,
+                writable,
+                compressor_input.fileno(),
+                pipeline,
+                buffer_size,
+                output if callable(output) else None,
+            )
+            if age.stdout is not None:
+                stream.register_ciphertext(age.stdout.fileno())
+            payload = _audit_stream(stream, expected_members, cancelled, buffer_size)
+            writable.unregister(compressor_input)
+            compressor_input.close()
+            stream.finish()
+        pipeline.wait()
+    return payload
 
 
 def _recipient_arguments(recipients: Iterable[str]) -> list[str]:
@@ -279,21 +312,36 @@ class _TarRelay:
         writable: selectors.BaseSelector,
         destination: int,
         pipeline: _Pipeline,
+        buffer_size: int,
+        sink: Callable[[bytes], None] | None,
     ) -> None:
         self._readable = readable
         self._writable = writable
         self._destination = destination
         self._pipeline = pipeline
+        self._buffer_size = buffer_size
+        self._sink = sink
+        self._tar_streams = 2
         self._digest = hashlib.sha256()
         self._size = 0
 
+    def register_ciphertext(self, output: int) -> None:
+        # Encryption must drain even while TAR waits for space in the compression pipe.
+        self._readable.register(output, selectors.EVENT_READ, "ciphertext")
+        self._writable.register(output, selectors.EVENT_READ, "ciphertext")
+
     def read(self, size: int) -> bytes:
-        while self._readable.get_map():
+        while self._tar_streams:
             self._pipeline.check()
             for key, _ in self._readable.select(_CANCELLATION_INTERVAL):
+                if key.data == "ciphertext":
+                    if key.fd in self._readable.get_map():
+                        self._drain_ciphertext(key.fd)
+                    continue
                 chunk = os.read(key.fd, size)
                 if not chunk:
                     self._readable.unregister(key.fd)
+                    self._tar_streams -= 1
                 elif key.data == "warning":
                     raise ArchiveError("GNU TAR reported an incomplete capture.")
                 else:
@@ -307,7 +355,11 @@ class _TarRelay:
         remaining = memoryview(chunk)
         while remaining:
             self._pipeline.check()
-            if not self._writable.select(_CANCELLATION_INTERVAL):
+            ready = self._writable.select(_CANCELLATION_INTERVAL)
+            for key, _ in ready:
+                if key.data == "ciphertext":
+                    self._drain_ciphertext(key.fd)
+            if not any(key.fd == self._destination for key, _ in ready):
                 continue
             try:
                 written = os.write(self._destination, remaining)
@@ -319,6 +371,20 @@ class _TarRelay:
                     "The compression pipe closed before TAR completed."
                 ) from None
             remaining = remaining[written:]
+
+    def _drain_ciphertext(self, fd: int) -> None:
+        chunk = os.read(fd, self._buffer_size)
+        if not chunk:
+            self._readable.unregister(fd)
+            self._writable.unregister(fd)
+        elif self._sink is not None:
+            self._sink(chunk)
+
+    def finish(self) -> None:
+        while self._writable.get_map():
+            self._pipeline.check()
+            for key, _ in self._writable.select(_CANCELLATION_INTERVAL):
+                self._drain_ciphertext(key.fd)
 
     def integrity(self) -> ArchiveIntegrity:
         return ArchiveIntegrity(self._size, self._digest.hexdigest())
@@ -344,16 +410,19 @@ class _StreamingTarFile(tarfile.TarFile):
 
 
 def _audit_stream(
-    stream: _TarRelay, expected_members: int, cancelled: Callable[[], bool] | None
+    stream: _TarRelay,
+    expected_members: int,
+    cancelled: Callable[[], bool] | None,
+    buffer_size: int,
 ) -> ArchiveIntegrity:
     # The streaming TAR reader uses only read(size) on the relay.
     with _StreamingTarFile.open(
-        fileobj=cast(BinaryIO, stream), mode="r|", bufsize=64 * 1024
+        fileobj=cast(BinaryIO, stream), mode="r|", bufsize=buffer_size
     ) as archive:
         count = _validate_member_headers(archive, cancelled)
         if not archive.verified_end:
             raise ArchiveError("The TAR end marker is missing or incomplete.")
-        while padding := archive.fileobj.read(_CHUNK_SIZE):
+        while padding := archive.fileobj.read(buffer_size):
             if padding.strip(b"\0"):
                 raise ArchiveError("Unexpected data follows the TAR end marker.")
         _validate_member_count(count, expected_members)

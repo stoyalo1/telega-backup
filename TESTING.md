@@ -38,6 +38,10 @@ Run `uv run --locked pytest tests/integration/test_archive_parts.py tests/integr
 
 The portable recovery tests exercise the complete capture, signed publication, export, import and extraction lifecycle after removing the synthetic source tree. They also cover selective recovery, independent GNU TAR unpacking, malformed exports and failed publication. They run in the regular pytest suite with the same system utilities.
 
+Run `uv run --locked pytest tests/integration/test_streaming_snapshot.py` for changes to the direct ciphertext writer and managed staging. The suite covers provisional part boundaries and integrity, independent recovery, version 1 portable round trips, user-available storage, injected disk and quota failures, process exit failures and a real SIGKILL during active capture. It also checks OS lock enforcement, conservative cleanup, alias and symlink rejection, and synchronization failures before and after publication.
+
+Compare storage and memory using actually allocated synthetic data and identical source, part size and compression settings. Record sampling methodology, peak bytes and elapsed time. Record filesystem fault injection, actual forced termination and any power-loss testing separately.
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

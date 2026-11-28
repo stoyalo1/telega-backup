@@ -21,6 +21,8 @@ telega-backup/
 - `telega_backup.manifests` defines the repository, server and snapshot identity, protected snapshot and archive content records, and the minimal external transport index. It validates state, identifiers and recovery relationships using the standard library.
 - `telega_backup.archive` creates private local TAR payloads from an explicitly selected synthetic source directory. GNU TAR streams into a staging file with SHA-256 and byte counting. Header and capture checks precede atomic publication without overwriting another file.
 - `telega_backup.encrypted_archive` reuses TAR capture and atomic publication for encrypted synthetic data. It inspects and hashes the TAR stream, forwards it through Zstandard and age, and records ciphertext integrity. Its verification utility publishes a private TAR on the recovery machine after both subprocesses complete successfully.
+- `telega_backup.snapshot_capture` streams age stdout into rolling parts, verifies the staged capture and publishes a new signed snapshot. Its inline callback offers a read-only part to a consumer before capture continues.
+- `telega_backup.storage` manages storage policy, private staging, cooperating job limits, crash inspection and durable publication for signed capture, portable transfer and reassembly.
 - `telega_backup.archive_parts` streams ciphertext into opaque part files and verifies bytes in the order authenticated by the snapshot reader.
 - `telega_backup.snapshot` publishes and verifies signed local snapshots and prepares validated TAR payloads for disposable recovery. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
 - `telega_backup.portable_export` streams signed objects into an optional plain TAR and verifies a staged import using the original signature, signed IDs and checksums.
@@ -31,9 +33,15 @@ A repository groups servers. Each server has immutable full recovery points made
 
 ## Archive pipeline
 
-The encrypted producer pipes GNU TAR through Zstandard and age to ciphertext staging. Its manifest result provides both payload and ciphertext integrity. The snapshot publisher optionally splits each archive, encrypts the protected JSON, signs the finalized external index and atomically publishes the completed directory. The signed index binds archive and part IDs, order and integrity, as well as the exact encrypted manifest. Storage providers, including a future Telegram adapter, can map the opaque objects to their own storage. Recovery uses trusted metadata and standard Linux tools. [Backup format](backup-format.md)
+The signed producer sends GNU TAR through Zstandard and age into rolling private part files. It inspects and hashes the TAR stream and computes the part and aggregate ciphertext digests as data is written. It verifies the staged bytes, encrypts the protected JSON, signs the transport index and atomically publishes the directory. The signed index binds archive and part IDs, order and integrity, as well as the exact encrypted manifest. A callback receives completed provisional parts synchronously. A slow callback propagates backpressure through the pipeline. Storage providers can map these opaque objects to their own storage. [Backup format](backup-format.md)
 
 The engine reads a live filesystem. Application coordination and database consistency guarantees belong to future worker stages.
+
+## Managed staging and publication
+
+The storage manager creates a dedicated `.telega-staging` root in the configured base or destination parent. A job has a private UUID directory, a versioned ownership marker tied to the root and job inodes, and an exclusive OS lock held on an open directory descriptor. A registry lock coordinates admission and cleanup. Cleanup skips active locks and refuses unknown layouts, links, unrecognized owners and unexpected mount IDs. Inspection reports counts without paths or credentials. A process killed before creating a valid marker can leave an unrecognized entry for operator inspection. [Linux advisory locks](https://man7.org/linux/man-pages/man2/flock.2.html) [Mount IDs](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+
+Admission and writes use application-available blocks and configurable storage limits. Keep staging and publication on the same Linux mount and use a filesystem that supports directory synchronization and `renameat2` with no replacement. Files and relevant staging directories are synchronized before the rename. The destination parent and staging job directory are synchronized after it. A failure at that point raises `PublicationUncertain` and preserves the visible result. Check the expected identity and validate that result before deciding how to proceed. Application-level limits cannot reserve space against unrelated processes. [Available blocks](https://man7.org/linux/man-pages/man3/statvfs.3.html) [Filesystem synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html)
 
 ## M01 archive engine review
 
@@ -41,15 +49,13 @@ The verified scope is local file recovery from a signed snapshot. The Python API
 
 Under the tested non-root account, GNU TAR preserved regular and empty files, Unicode names, directory and file modes, nanosecond modification times, symbolic links, hard links, supported ACLs and user extended attributes. Numeric owners are stored in the TAR. Non-root extraction normally assigns ownership to the extracting account. Restoring foreign UID/GID, privileged attributes and security policy state requires compatible filesystem support and authorization. Review link targets before extraction. Access times, creation times and persistent inode numbers depend on the filesystem or are outside the format guarantees.
 
-The archive engine and non-root container recovery ran on Linux AMD64. ARM64 build and runtime verification remain open. The engine needs Linux directory descriptors, sealed in-memory files, hard links for file publication and `renameat2` no-replace support for directory publication. Atomic publication protects visibility and existing destinations. Power-loss durability of destination directory entries has yet to be verified. A forced termination may leave an owner-only staging path for inspection.
-
-The producer currently stages each complete ciphertext before splitting it. A future sink could stream age output directly into bounded part files and compute every part digest and the aggregate digest as it writes. The signed index and atomic snapshot publication would still follow successful completion of every required capture. [Storage requirements](backup-format.md#optional-portable-tar)
+The archive engine and non-root container recovery ran on Linux AMD64. ARM64 build and runtime verification remain open. The engine needs Linux directory descriptors, sealed in-memory files and the managed staging primitives described above. The standalone file publishers also need hard links. Forced termination and synchronization faults were tested. Physical power-loss verification remains open. [Storage requirements](backup-format.md#managed-capture-and-staging)
 
 Signature verification needs separately provisioned trust keys. A compromised online key can sign forged data. A valid signature covers the authenticated bytes and can be replayed. Supply an independently trusted expected snapshot identity when the recovery point is known. Trusted catalog freshness and host-level signing protection remain deployment concerns. The supported M01 workflow uses disposable synthetic data. [Signing and recovery keys](recovery-keys.md#signing-keys-and-trust)
 
 ## Deferred architecture
 
-Later milestones should keep machine-specific configuration out of the package and separate discovery from mutation. Mount discovery, service orchestration, database adapters, temporary storage policy and production restoration need independently testable boundaries.
+Later milestones should keep machine-specific configuration out of the package and separate discovery from mutation. Mount discovery, service orchestration, database adapters and production restoration need independently testable boundaries.
 
 ## Deployment boundaries
 

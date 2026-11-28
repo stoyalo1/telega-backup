@@ -11,7 +11,7 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## Status
 
-The foundation is version **0.0.1**. It includes a Docker-packaged CLI, logging and shareable diagnostics. Backup, restore and remote transfer remain deferred.
+The foundation is version **0.0.1**. The Python API supports experimental signed capture and disposable recovery. Production backup, service restoration and remote transfer remain deferred. [Backup format and recovery](docs/backup-format.md)
 
 ## License
 

@@ -1,7 +1,5 @@
 """Stream ciphertext into opaque parts and verify it against a transport record."""
 
-import ctypes
-import errno
 import hashlib
 import os
 import shutil
@@ -31,6 +29,7 @@ from .manifests import (
     TransportArchive,
     TransportPart,
 )
+from .storage import StorageJob, check_space, rename_noreplace, sync_published
 
 DEFAULT_PART_SIZE = 1_900_000_000
 
@@ -55,6 +54,8 @@ def split_archive(
         ):
             original = os.fstat(stream.fileno())
             total = original.st_size
+            with _open_directory(staged) as fd:
+                check_space(fd, total, minimum=0)
             if total == 0:
                 raise ArchiveError("The encrypted archive is empty.")
             if expected is not None and total != expected.size_bytes:
@@ -116,6 +117,7 @@ def _verify_parts(
     *,
     part_output: Callable[[TransportPart], AbstractContextManager[BinaryIO]]
     | None = None,
+    job: StorageJob | None = None,
 ) -> ArchiveIntegrity:
     """Use the order from a record already verified by the snapshot reader."""
     original = os.fstat(archive_fd)
@@ -145,6 +147,7 @@ def _verify_parts(
                     cancelled,
                     digest.update,
                     archive_digest.update,
+                    job=job,
                 )
             if stream.read(1) or not _same_version(before, os.fstat(stream.fileno())):
                 raise ArchiveError(f"Part {part.index} changed during verification.")
@@ -167,16 +170,22 @@ def _copy_exact(
     destination: BinaryIO | None,
     cancelled: Callable[[], bool] | None,
     *update_digests: Callable[[bytes], None],
+    job: StorageJob | None = None,
 ) -> None:
+    buffer_size = job.policy.buffer_size if job is not None else _CHUNK_SIZE
     while remaining:
         _check_cancelled(cancelled)
-        chunk = source.read(min(_CHUNK_SIZE, remaining))
+        chunk = source.read(min(buffer_size, remaining))
         if not chunk:
             raise ArchiveError("Archive data ended before the expected byte count.")
         for update in update_digests:
             update(chunk)
         if destination is not None:
-            destination.write(chunk)
+            if job is None:
+                check_space(destination.fileno(), len(chunk), minimum=0)
+                destination.write(chunk)
+            else:
+                job.write(destination, chunk)
         remaining -= len(chunk)
 
 
@@ -225,7 +234,8 @@ def _child_directory(parent: int, name: str) -> Iterator[int]:
 
 
 def _new_file(path: Path) -> BinaryIO:
-    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+    options = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    return os.fdopen(os.open(path, options, 0o600), "wb")
 
 
 def _sync_file(file: BinaryIO) -> None:
@@ -258,35 +268,14 @@ def _staged_directory(
             _check_cancelled(cancelled)
             _rename_new_directory(output_fd, staged.name, output.name)
             published = True
+            sync_published(output_fd)
         finally:
             if not published:
                 shutil.rmtree(staged)
 
 
 def _rename_new_directory(parent: int, old: str, new: str) -> None:
-    try:
-        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
-    except AttributeError:
-        raise ArchiveError(
-            "Atomic directory publication requires Linux renameat2."
-        ) from None
-    renameat2.argtypes = [
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_uint,
-    ]
-    renameat2.restype = ctypes.c_int
-    rename_noreplace = 1
-    if (
-        renameat2(parent, os.fsencode(old), parent, os.fsencode(new), rename_noreplace)
-        != 0
-    ):
-        status = ctypes.get_errno()
-        if status == errno.EEXIST:
-            raise ArchiveError("The archive output already exists.")
-        raise OSError(status, os.strerror(status))
+    rename_noreplace(parent, old, parent, new)
 
 
 def _safe_error(error: Exception) -> str:

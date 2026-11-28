@@ -1,6 +1,6 @@
 # Portable backup format version 1
 
-Version 1 defines signed local snapshots of independently encrypted GNU TAR archives. The multipart directory is the default format. M01-004 adds optional portable TAR packaging and disposable recovery of complete or selected components.
+Version 1 defines signed local snapshots of independently encrypted GNU TAR archives. The multipart directory is the default format. It supports optional portable TAR packaging and disposable recovery of complete or selected components.
 
 ## Hybrid component-based snapshots
 
@@ -22,7 +22,7 @@ An application consistency group names components collected during one coordinat
 
 ## Archive envelope and transport layout
 
-Each component archive retains its M01-002 GNU TAR payload compressed with Zstandard and encrypted with native age X25519 recipients. Split the finished ciphertext into consecutive bytes, with a default maximum of 1,900,000,000 bytes per part. A positive byte count overrides the limit. Disabling splitting produces a single part of any size. Parts use contiguous one-based indexes and unique opaque UUIDv4 names. The part files contain ciphertext bytes with no additional headers.
+Each component archive contains a GNU TAR payload compressed with Zstandard and encrypted with native age X25519 recipients. Split the ciphertext stream into consecutive bytes with a default maximum of 1,900,000,000 bytes per part. A positive byte count overrides the limit. Disabling splitting produces a single part of any size. Parts use contiguous one-based indexes and unique opaque UUIDv4 names. The part files contain ciphertext bytes with no additional headers.
 
 The portable directory layout is organized as follows.
 
@@ -36,13 +36,19 @@ The portable directory layout is organized as follows.
 
 `snapshot.json.age` is the UTF-8 protected snapshot manifest encrypted directly with age. It contains source metadata and each archive's TAR integrity. The producer encrypts this record after preparing the parts. It then writes the external transport index with the encrypted manifest's SHA-256 and size and signs the finalized index verbatim. This construction avoids circular metadata dependencies. Components retain independent encrypted TARs. Storage providers map these logical objects to their own storage.
 
-`split_archive` publishes a new part directory and returns a `TransportArchive`. `publish_snapshot` accepts a completed `SnapshotManifest`, a mapping from each required archive ID to its ciphertext path and `EncryptedArchive` capture result, public age recipients, and a Minisign key pair. It validates every capture's membership, size and digest before publishing the signed directory. `verify_snapshot` verifies the complete envelope using explicitly trusted public signing keys and a recovery identity. `reassemble_archive` verifies a selected signed archive and publishes ciphertext, using the signed part order regardless of the filesystem's enumeration order.
+`telega_backup.snapshot_capture.capture_snapshot` takes a draft `SnapshotManifest` and captures one archive per selected component. It streams ciphertext directly into the version 1 parts. The legacy `publish_snapshot` accepts a completed manifest and prebuilt encrypted archives. `split_archive` remains available for an existing standalone ciphertext file. `verify_snapshot` verifies the complete envelope using explicitly trusted public signing keys and a recovery identity. `reassemble_archive` verifies and publishes selected ciphertext in signed part order.
 
 A snapshot is complete when it declares `completed`, includes an archive for every required component, and the signed index, encrypted manifest and all required ciphertext parts agree. The verifier checks exact membership and the full archive digests. Selected archive recovery checks the signed metadata and the requested archive. Full snapshot verification checks every required archive and the decrypted membership.
 
-The original encrypted archives remain available after splitting. The parts take the same total data bytes as their ciphertext, plus filesystem slack and directory entries. Snapshot publication adds the encrypted JSON manifest, an index that grows with the number of parts, and a small signature. If captures and the published snapshot are retained together, allow about twice the ciphertext size plus metadata and allocation overhead. Recovery needs space for the reassembled ciphertext, the decrypted TAR, and any extracted files retained in scratch storage.
+## Managed capture and staging
 
-Directory publication requires Linux `renameat2` with no-replace support on the destination filesystem. Reassembly uses atomic no-overwrite file publication. Handled failures clean up the private staging paths. Keep source archives and destination directories stable.
+Use `capture_snapshot(draft, output, recipients=..., signing_key=..., signing_public_key=..., storage=...)` for a new signed snapshot. Supply public age recipients and separate signing key files. Put the private signing key and other protected files outside every selected source and pass additional protected paths through `secret_paths`. A selected registered file or alias causes capture to fail. The producer detects registered file identity and changes to pinned files. Keep capture sources and key files stable. Unknown credentials, unrelated copies and secrets embedded in application data require source selection and application-level safeguards.
+
+`part_size=None` emits one part for each archive. An optional `on_part` callback receives a `CompletedPart` with IDs, integrity and a borrowed read-only path to a synchronized provisional part. Read that path only during the callback. A callback error aborts capture, and the signed snapshot becomes authoritative only after successful staged verification and publication.
+
+Pass `StorageManager(StoragePolicy(...))` to capture, export, import or reassembly to configure staging. The defaults are a 1 MiB streaming buffer, Zstandard level 3 with two threads, and one job per shared staging root. The default reserve is 5 GiB or 5% of filesystem capacity, whichever is greater. `staging_directory` selects an existing base on the same mounted filesystem as the output. `minimum_free_bytes` overrides the reserve and `maximum_staging_bytes` caps known staged artifacts, including metadata, directories and markers. Processes sharing staging should use the same policy. Preflight budgets logical source data with overhead allowances and assumes no compression savings. Continuous checks and filesystem errors also constrain writes.
+
+Use `storage.inspect(output.parent)` for path-free staging diagnostics and add `cleanup=True` to remove recognized abandoned jobs. Preserve refused and unknown entries for operator inspection. Reserve `.telega-staging` for temporary artifacts and keep published destinations outside staging trees. A normal signed capture requires space for one set of ciphertext parts plus metadata and allocation overhead. The legacy workflow with retained complete ciphertext can require about twice the ciphertext size. Recovery needs space for the reassembled ciphertext, the decrypted TAR and extracted files. [Managed publication](architecture.md#managed-staging-and-publication)
 
 ## Optional portable TAR
 
@@ -235,4 +241,4 @@ Capture streams bytes in fixed-size chunks, with additional GNU TAR memory for d
 
 - Version 1 readers reject malformed records and unsupported versions. They may ignore optional unknown fields. Additive fields must preserve existing recovery semantics. Use an explicit new version for incompatible fields or recovery semantics and retain support for published versions. The hybrid layout supersedes the unpublished backup-ID draft.
 - Future incremental and differential formats need explicit base identities and chain verification. Deduplication must preserve identity, integrity and recovery boundaries. Repository and server identity already give a scope for multiple servers. Additional providers can reuse the format.
-- A trusted catalog and freshness policy, privileged recovery and application quiescing remain open. Direct-to-parts capture is a future storage optimization. [Archive engine review](architecture.md#m01-archive-engine-review)
+- A trusted catalog and freshness policy, privileged recovery and application quiescing remain open. [Archive engine review](architecture.md#m01-archive-engine-review)

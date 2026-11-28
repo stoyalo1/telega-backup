@@ -5,7 +5,7 @@ import re
 import tarfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from pathlib import Path
+from functools import partial
 from typing import BinaryIO
 
 from .archive import (
@@ -13,17 +13,17 @@ from .archive import (
     ArchiveError,
     _check_cancelled,
     _check_output_path,
+    _fd_path,
     _open_directory,
-    _staged_output,
 )
 from .archive_parts import (
+    _child_directory,
     _copy_exact,
     _new_file,
     _part_name,
     _regular_file,
     _safe_error,
     _same_version,
-    _staged_directory,
     _sync_file,
     _verify_parts,
 )
@@ -39,6 +39,7 @@ from .snapshot import (
     _verified_snapshot_files,
     _verify_encrypted_manifest,
 )
+from .storage import StorageJob, StorageManager
 
 _BLOCK = tarfile.BLOCKSIZE
 _ZERO_BLOCK = bytes(_BLOCK)
@@ -54,31 +55,38 @@ def export_snapshot(
     trusted_keys: Iterable[str | os.PathLike[str]],
     expected_identity: SnapshotIdentity | None = None,
     cancelled: Callable[[], bool] | None = None,
+    storage: StorageManager | None = None,
 ) -> TransportIndex:
     """Verify and package every signed object without changing its bytes."""
-    destination = Path(output)
+    manager = storage or StorageManager()
     with _verified_snapshot_files(
         directory, trusted_keys, expected_identity, cancelled
     ) as (
         snapshot_fd,
         files,
     ):
-        with _open_directory(destination.parent.resolve(strict=True)) as output_fd:
-            _check_output_path(snapshot_fd, output_fd)
-            with _staged_output(
-                output_fd, destination.name, cancelled, source_fd=snapshot_fd
-            ) as (
-                staging,
-                _,
-            ):
-                for name, data in (
-                    (_INDEX, files.message),
-                    (_SIGNATURE, files.signature),
-                    (_MANIFEST, files.encrypted_manifest),
-                ):
-                    _write_metadata(staging, name, data, cancelled)
+        metadata = (
+            (_INDEX, files.message),
+            (_SIGNATURE, files.signature),
+            (_MANIFEST, files.encrypted_manifest),
+        )
+        with manager.job(
+            output, check_location=partial(_check_output_path, snapshot_fd)
+        ) as job:
+            estimate = 2 * _BLOCK + sum(
+                _member_size(name, len(data)) for name, data in metadata
+            )
+            estimate += sum(
+                _member_size(_part_path(archive, part), part.integrity.size_bytes)
+                for archive in files.index.archives
+                for part in archive.parts
+            )
+            job.preflight(estimate)
+            with _new_file(job.path) as staging:
+                for name, data in metadata:
+                    _write_metadata(staging, name, data, cancelled, job)
                 for archive, archive_fd in _archive_directories(
-                    snapshot_fd, files.index
+                    snapshot_fd, files.index.archives
                 ):
 
                     def part_output(
@@ -88,6 +96,7 @@ def export_snapshot(
                             staging,
                             _part_path(archive, part),
                             part.integrity.size_bytes,
+                            job,
                         )
 
                     _verify_parts(
@@ -96,8 +105,16 @@ def export_snapshot(
                         None,
                         cancelled,
                         part_output=part_output,
+                        job=job,
                     )
-                staging.write(_ZERO_BLOCK * 2)
+                job.write(staging, _ZERO_BLOCK * 2)
+                _sync_file(staging)
+
+            def ready() -> None:
+                _check_cancelled(cancelled)
+                _check_output_path(snapshot_fd, job.destination_fd, job.staging_fd)
+
+            job.publish(ready)
         return files.index
 
 
@@ -108,9 +125,11 @@ def import_snapshot(
     trusted_keys: Iterable[str | os.PathLike[str]],
     expected_identity: SnapshotIdentity | None = None,
     cancelled: Callable[[], bool] | None = None,
+    storage: StorageManager | None = None,
 ) -> TransportIndex:
     """Publish a snapshot directory only after verifying its signed ciphertext."""
     _check_cancelled(cancelled)
+    manager = storage or StorageManager()
     try:
         with _regular_file(source, "portable snapshot") as stream:
             original = os.fstat(stream.fileno())
@@ -125,19 +144,33 @@ def import_snapshot(
                 stream, _MANIFEST, _METADATA_LIMIT, cancelled
             )
             _verify_encrypted_manifest(encrypted, index)
-            with _staged_directory(Path(output), cancelled) as staged:
-                for name, data in (
+            with manager.job(output) as job:
+                metadata = (
                     (_INDEX, message),
                     (_SIGNATURE, signature),
                     (_MANIFEST, encrypted),
-                ):
+                )
+                job.preflight(
+                    sum(len(data) for _, data in metadata)
+                    + sum(archive.ciphertext.size_bytes for archive in index.archives)
+                )
+                job.path.mkdir(mode=0o700)
+                with _open_directory(job.path) as root:
+                    for name, data in metadata:
+                        with _new_file(_fd_path(root) / name) as file:
+                            _write_bytes(file, data, cancelled, job)
+                            _sync_file(file)
+                    _import_parts(stream, root, index, cancelled, job)
+                    os.fsync(root)
+
+                def ready() -> None:
                     _check_cancelled(cancelled)
-                    with _new_file(staged / name) as file:
-                        file.write(data)
-                        _sync_file(file)
-                _import_parts(stream, staged, index, cancelled)
-                if not _same_version(original, os.fstat(stream.fileno())):
-                    raise ArchiveError("The portable snapshot changed during import.")
+                    if not _same_version(original, os.fstat(stream.fileno())):
+                        raise ArchiveError(
+                            "The portable snapshot changed during import."
+                        )
+
+                job.publish(ready)
     except (OSError, ValueError, tarfile.TarError) as error:
         raise ArchiveError(f"Portable import failed. {_safe_error(error)}") from None
     return index
@@ -145,16 +178,18 @@ def import_snapshot(
 
 def _import_parts(
     stream: BinaryIO,
-    staged: Path,
+    root: int,
     index: TransportIndex,
     cancelled: Callable[[], bool] | None,
+    job: StorageJob,
 ) -> None:
     pending: dict[str, int] = {}
     for archive in index.archives:
         _check_cancelled(cancelled)
-        component = staged / str(archive.component_id)
+        component = _fd_path(root) / str(archive.component_id)
         component.mkdir(mode=0o700, exist_ok=True)
-        (component / str(archive.archive_id)).mkdir(mode=0o700)
+        with _child_directory(root, component.name) as fd:
+            os.mkdir(str(archive.archive_id), mode=0o700, dir_fd=fd)
         for part in archive.parts:
             pending[_part_path(archive, part)] = part.integrity.size_bytes
 
@@ -165,19 +200,23 @@ def _import_parts(
         if member.size != size:
             raise ArchiveError("A ciphertext part has the wrong TAR member size.")
         # Every path used on disk must exactly match a name derived from signed IDs.
-        with _new_file(staged / member.name) as file:
-            _copy_exact(stream, size, file, cancelled)
+        component_name, archive_name, part_name = member.name.split("/")
+        with (
+            _child_directory(root, component_name) as component_fd,
+            _child_directory(component_fd, archive_name) as archive_fd,
+            _new_file(_fd_path(archive_fd) / part_name) as file,
+        ):
+            _copy_exact(stream, size, file, cancelled, job=job)
             _sync_file(file)
         _read_padding(stream, size)
     if pending:
         raise ArchiveError("The portable TAR is missing required parts.")
 
-    with _open_directory(staged) as root_fd:
-        for archive, archive_fd in _archive_directories(root_fd, index):
-            _verify_parts(archive_fd, archive, None, cancelled)
-            os.fsync(archive_fd)
+    for archive, archive_fd in _archive_directories(root, index.archives):
+        _verify_parts(archive_fd, archive, None, cancelled, job=job)
+        os.fsync(archive_fd)
     for component_id in {archive.component_id for archive in index.archives}:
-        with _open_directory(staged / str(component_id)) as fd:
+        with _child_directory(root, str(component_id)) as fd:
             os.fsync(fd)
 
 
@@ -186,10 +225,12 @@ def _part_path(archive: TransportArchive, part: TransportPart) -> str:
 
 
 @contextmanager
-def _member_output(output: BinaryIO, name: str, size: int) -> Iterator[BinaryIO]:
-    output.write(_encode_header(name, size))
+def _member_output(
+    output: BinaryIO, name: str, size: int, job: StorageJob
+) -> Iterator[BinaryIO]:
+    job.write(output, _encode_header(name, size))
     yield output
-    output.write(bytes(-size % _BLOCK))
+    job.write(output, bytes(-size % _BLOCK))
 
 
 def _write_metadata(
@@ -197,11 +238,22 @@ def _write_metadata(
     name: str,
     data: bytes,
     cancelled: Callable[[], bool] | None,
+    job: StorageJob,
 ) -> None:
-    with _member_output(output, name, len(data)) as destination:
-        for offset in range(0, len(data), _CHUNK_SIZE):
-            _check_cancelled(cancelled)
-            destination.write(data[offset : offset + _CHUNK_SIZE])
+    with _member_output(output, name, len(data), job) as destination:
+        _write_bytes(destination, data, cancelled, job)
+
+
+def _write_bytes(
+    stream: BinaryIO, data: bytes, cancelled: Callable[[], bool] | None, job: StorageJob
+) -> None:
+    for offset in range(0, len(data), job.policy.buffer_size):
+        _check_cancelled(cancelled)
+        job.write(stream, memoryview(data)[offset : offset + job.policy.buffer_size])
+
+
+def _member_size(name: str, size: int) -> int:
+    return len(_encode_header(name, size)) + size + (-size % _BLOCK)
 
 
 def _encode_header(name: str, size: int) -> bytes:

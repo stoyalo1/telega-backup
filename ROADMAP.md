@@ -38,4 +38,8 @@ Split ciphertext, verify and reassemble archives, and publish completed signed s
 
 ## M01-004 — Portable snapshots and recovery
 
-Package signed snapshots in an optional TAR, verify imports and recover all or selected TAR payloads for disposable extraction. Record the results and remaining limits from the M01 archive engine review. The local implementation awaits project manager review.
+Package signed snapshots in an optional TAR, verify imports and recover all or selected TAR payloads for disposable extraction. The published commit passed hosted CI.
+
+## M01-005 — Final archive engine milestone
+
+Stream encrypted data into version 1 parts, enforce staging and resource limits, recover abandoned staging jobs safely and synchronize signed snapshot publication. Record the final archive engine threat model and independent recovery evidence. The local implementation awaits project manager review.

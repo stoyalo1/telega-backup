@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.1 — M01-005
+
+- Stream age ciphertext directly into signed version 1 snapshot parts and verify the staged bytes before publication.
+- Enforce free-space, staging and concurrency limits during capture, portable transfer and reassembly. Add owner-identified staging inspection and cleanup after interruption.
+- Reject known secret aliases from capture, synchronize final publication and distinguish uncertain durability from a pre-publication failure.
+- Record storage measurements, portable recovery evidence and the archive engine threat model.
+
 ## 0.0.1 — M01-004
 
 - Add portable TAR export and verified import for signed snapshots, preserving the signed metadata and ciphertext bytes.

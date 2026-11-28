@@ -7,3 +7,9 @@
 - Encryption keys must not be stored beside backups by default.
 - All source and documentation changes must be reviewed for personal or private infrastructure details.
 - Global dependency installation and root privileges are prohibited for this project task.
+- Use native age X25519 encryption and Minisign signatures for portable snapshots. Provision verification keys independently of snapshot storage and keep recovery identities on a trusted recovery machine.
+- Keep signing keys and registered application secrets outside selected sources. Reject selected secret aliases and hard links, and maintain an explicit inventory of protected files.
+- Stage with owner-only access and filesystem locks. Clean only marked, inactive temporary jobs with recognized entries on the staging mount. Preserve original data, unknown artifacts and completed snapshots.
+- Verify integrity before atomic publication. Surface an uncertain state and preserve the visible result when the final directory synchronization fails.
+
+The [threat model](docs/threat-model.md) records the protections, trust assumptions and open risks.

@@ -15,15 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, cast
 
+from .errors import ArchiveError as ArchiveError
 from .manifests import ArchiveIntegrity
+from .storage import check_space, sync_published
 
 _CHUNK_SIZE = 1024 * 1024
 _CANCELLATION_INTERVAL = 0.2
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-
-
-class ArchiveError(RuntimeError):
-    """An archive or snapshot operation could not be completed."""
 
 
 @dataclass(frozen=True)
@@ -33,6 +31,13 @@ class _TarCapture:
     output_fd: int
     staging: BinaryIO
     expected_members: int
+
+
+@dataclass
+class _CaptureAudit:
+    staging: tuple[os.stat_result, ...]
+    protected: set[tuple[int, int]]
+    estimated_tar_bytes: int = 10_240
 
 
 def create_tar_archive(
@@ -125,11 +130,17 @@ def _fd_path(fd: int) -> Path:
     return Path("/proc/self/fd") / str(fd)
 
 
-def _check_output_path(source_fd: int, output_fd: int) -> None:
+def _check_output_path(source_fd: int, *output_fds: int | None) -> None:
     source_path = Path(os.readlink(_fd_path(source_fd)))
-    output_path = Path(os.readlink(_fd_path(output_fd)))
-    if output_path.is_relative_to(source_path):
-        raise ArchiveError("The output directory must be outside the source tree.")
+    source_stat = os.fstat(source_fd)
+    for output_fd in output_fds:
+        if output_fd is None:
+            continue
+        output_path = Path(os.readlink(_fd_path(output_fd)))
+        if output_path.is_relative_to(source_path) or os.path.samestat(
+            source_stat, os.fstat(output_fd)
+        ):
+            raise ArchiveError("The output directory must be outside the source tree.")
 
 
 def _check_cancelled(cancelled: Callable[[], bool] | None) -> None:
@@ -143,8 +154,13 @@ def _check_tree(
     patterns: tuple[str, ...],
     output_stat: os.stat_result,
     cancelled: Callable[[], bool] | None,
+    audit: _CaptureAudit | None = None,
 ) -> int:
-    if os.path.samestat(os.fstat(directory_fd), output_stat):
+    directory = os.fstat(directory_fd)
+    if os.path.samestat(directory, output_stat) or (
+        audit is not None
+        and any(os.path.samestat(directory, state) for state in audit.staging)
+    ):
         raise ArchiveError("The output directory must be outside the source tree.")
     count = 1
     with os.scandir(directory_fd) as entries:
@@ -153,19 +169,51 @@ def _check_tree(
             relative = prefix + entry.name
             if any(fnmatch.fnmatchcase(relative, pattern) for pattern in patterns):
                 continue
-            mode = entry.stat(follow_symlinks=False).st_mode
+            attributes = entry.stat(follow_symlinks=False)
+            mode = attributes.st_mode
+            if audit is not None:
+                if (attributes.st_dev, attributes.st_ino) in audit.protected or (
+                    stat.S_ISLNK(mode) and _links_to_protected(entry, audit.protected)
+                ):
+                    raise ArchiveError(
+                        "A selected source contains a registered secret or an alias."
+                    )
+                # Budget headers and common PAX metadata in addition to logical data bytes.
+                audit.estimated_tar_bytes += 4096 + 2 * len(os.fsencode(relative))
+                if stat.S_ISREG(mode):
+                    audit.estimated_tar_bytes += (attributes.st_size + 511) // 512 * 512
             if stat.S_ISDIR(mode):
                 with _open_directory(
                     entry.name, parent_fd=directory_fd, preserve_atime=True
                 ) as child_fd:
                     count += _check_tree(
-                        child_fd, relative + "/", patterns, output_stat, cancelled
+                        child_fd,
+                        relative + "/",
+                        patterns,
+                        output_stat,
+                        cancelled,
+                        audit,
                     )
             elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
                 count += 1
             else:
+                if audit is not None:
+                    raise ArchiveError(
+                        "A selected source contains an unsupported file type."
+                    )
                 raise ArchiveError(f"Unsupported source file type at {relative!r}.")
     return count
+
+
+def _links_to_protected(
+    entry: os.DirEntry[str], protected: set[tuple[int, int]]
+) -> bool:
+    try:
+        target = entry.stat(follow_symlinks=True)
+    except OSError:
+        # GNU TAR records the link itself even when its target is inaccessible.
+        return False
+    return (target.st_dev, target.st_ino) in protected
 
 
 def _check_new_output(output_fd: int, output_name: str) -> None:
@@ -183,6 +231,7 @@ def _staged_output(
 ) -> Iterator[tuple[BinaryIO, str]]:
     _check_cancelled(cancelled)
     _check_new_output(output_fd, output_name)
+    check_space(output_fd, minimum=0)
     staging_fd, staging_path = tempfile.mkstemp(
         prefix=".telega-backup-", suffix=".tmp", dir=_fd_path(output_fd)
     )
@@ -192,6 +241,7 @@ def _staged_output(
             yield staging, staging_name
             staging.flush()
             os.fsync(staging.fileno())
+            check_space(output_fd, minimum=0)
             if source_fd is not None:
                 _check_output_path(source_fd, output_fd)
             _check_cancelled(cancelled)
@@ -205,6 +255,7 @@ def _staged_output(
                 )
             except FileExistsError as error:
                 raise ArchiveError("The archive output already exists.") from error
+            sync_published(output_fd)
     finally:
         os.unlink(staging_name, dir_fd=output_fd)
 
@@ -265,6 +316,7 @@ def _write_tar(
                         chunk = os.read(stdout.fileno(), _CHUNK_SIZE)
                         if not chunk:
                             break
+                        check_space(output_fd, len(chunk), minimum=0)
                         staging.write(chunk)
                         digest.update(chunk)
                         size += len(chunk)

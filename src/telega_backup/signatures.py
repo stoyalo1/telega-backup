@@ -8,7 +8,7 @@ import os
 import stat
 import subprocess  # nosec B404
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -47,10 +47,15 @@ def _trusted_key(path: str | os.PathLike[str]) -> _PublicKey:
 def _sign_index(
     index: Path,
     signature: Path,
-    signing_key: str | os.PathLike[str],
+    signing_key: str | os.PathLike[str] | BinaryIO,
     cancelled: Callable[[], bool] | None,
 ) -> None:
-    with _regular_file(signing_key, "Minisign signing key") as key:
+    opened = (
+        _regular_file(signing_key, "Minisign signing key")
+        if isinstance(signing_key, (str, os.PathLike))
+        else nullcontext(signing_key)
+    )
+    with opened as key:
         attributes = os.fstat(key.fileno())
         if (
             attributes.st_uid != os.geteuid()

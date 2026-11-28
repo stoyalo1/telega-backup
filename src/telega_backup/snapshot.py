@@ -2,12 +2,15 @@
 
 import hashlib
 import os
+import selectors
 import subprocess  # nosec B404
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import BinaryIO, cast
 
 from .archive import (
     _CANCELLATION_INTERVAL,
@@ -16,7 +19,6 @@ from .archive import (
     _check_output_path,
     _fd_path,
     _open_directory,
-    _staged_output,
 )
 from .archive_parts import (
     DEFAULT_PART_SIZE,
@@ -49,11 +51,13 @@ from .manifests import (
 )
 from .signatures import (
     MAX_SIGNATURE_BYTES,
+    _PublicKey,
     _sealed_input,
     _sign_index,
     _trusted_key,
     _verify_index_signature,
 )
+from .storage import StorageJob, StorageManager
 
 _INDEX = "transport.json"
 _SIGNATURE = "transport.json.minisig"
@@ -118,26 +122,61 @@ def publish_snapshot(
                 with _open_directory(directory) as fd:
                     os.fsync(fd)
 
-            encrypted = _encrypt_manifest(
-                snapshot, staged / _MANIFEST, recipient_options, cancelled
+            index = _finalize_snapshot(
+                staged,
+                snapshot,
+                tuple(transport),
+                recipient_options,
+                signer,
+                signing_key,
+                cancelled,
             )
-            index = TransportIndex(
-                snapshot.identity, tuple(transport), encrypted, signer.fingerprint
-            )
-            index.validate_against(snapshot)
-            message = index.to_json().encode("utf-8")
-            _check_metadata_size(message, _METADATA_LIMIT, "transport index")
-            with _new_file(staged / _INDEX) as stream:
-                stream.write(message)
-                _sync_file(stream)
-            _sign_index(staged / _INDEX, staged / _SIGNATURE, signing_key, cancelled)
-            with _open_directory(staged) as fd:
-                signature = _read_metadata(fd, _SIGNATURE, MAX_SIGNATURE_BYTES)
-            _verify_index_signature(message, signature, (signer,), cancelled)
     except (OSError, ValueError) as error:
         raise ArchiveError(
             f"Snapshot publication failed. {_safe_error(error)}"
         ) from None
+    return index
+
+
+def _finalize_snapshot(
+    staged: Path,
+    snapshot: SnapshotManifest,
+    transport: tuple[TransportArchive, ...],
+    recipients: list[str],
+    signer: _PublicKey,
+    signing_key: str | os.PathLike[str] | BinaryIO,
+    cancelled: Callable[[], bool] | None,
+    *,
+    job: StorageJob | None = None,
+) -> TransportIndex:
+    with _open_directory(staged) as fd:
+        for archive, archive_fd in _archive_directories(fd, transport, staged=True):
+            _verify_parts(archive_fd, archive, None, cancelled, job=job)
+        encrypted = _encrypt_manifest(snapshot, fd, recipients, cancelled, job)
+        index = TransportIndex(
+            snapshot.identity, transport, encrypted, signer.fingerprint
+        )
+        index.validate_against(snapshot)
+        message = index.to_json().encode("utf-8")
+        _check_metadata_size(message, _METADATA_LIMIT, "transport index")
+        path = _fd_path(fd)
+        with _new_file(path / _INDEX) as stream:
+            if job is None:
+                stream.write(message)
+            else:
+                for offset in range(0, len(message), job.policy.buffer_size):
+                    _check_cancelled(cancelled)
+                    job.write(
+                        stream,
+                        memoryview(message)[offset : offset + job.policy.buffer_size],
+                    )
+            _sync_file(stream)
+        if job is not None:
+            job.preflight(MAX_SIGNATURE_BYTES)
+        _sign_index(path / _INDEX, path / _SIGNATURE, signing_key, cancelled)
+        signature = _read_metadata(fd, _SIGNATURE, MAX_SIGNATURE_BYTES)
+        _verify_index_signature(message, signature, (signer,), cancelled)
+        os.fsync(fd)
     return index
 
 
@@ -195,7 +234,7 @@ def recover_test_snapshot(
             ) as scratch:
                 ciphertext = Path(scratch) / "archive.tar.zst.age"
                 for archive, archive_fd in _archive_directories(
-                    snapshot_fd, files.index, selection
+                    snapshot_fd, files.index.archives, selection
                 ):
                     relative = (
                         Path(str(archive.component_id)) / f"{archive.archive_id}.tar"
@@ -230,6 +269,7 @@ def reassemble_archive(
     trusted_keys: Iterable[str | os.PathLike[str]],
     expected_identity: SnapshotIdentity | None = None,
     cancelled: Callable[[], bool] | None = None,
+    storage: StorageManager | None = None,
 ) -> ArchiveIntegrity:
     """Publish ciphertext only after verifying the signed order and every byte."""
     with _verified_snapshot_files(
@@ -246,17 +286,27 @@ def reassemble_archive(
             raise ArchiveError(
                 "The requested archive is absent from the signed snapshot index."
             )
-        output_path = Path(output)
+        manager = storage or StorageManager()
         with (
-            _open_directory(output_path.parent.resolve(strict=True)) as output_fd,
             _child_directory(snapshot_fd, str(archive.component_id)) as component_fd,
             _child_directory(component_fd, str(archive.archive_id)) as archive_fd,
+            manager.job(
+                output, check_location=partial(_check_output_path, snapshot_fd)
+            ) as job,
         ):
-            _check_output_path(snapshot_fd, output_fd)
-            with _staged_output(
-                output_fd, output_path.name, cancelled, source_fd=snapshot_fd
-            ) as (staging, _):
-                return _verify_parts(archive_fd, archive, staging, cancelled)
+            job.preflight(archive.ciphertext.size_bytes)
+            with _new_file(job.path) as staging:
+                integrity = _verify_parts(
+                    archive_fd, archive, staging, cancelled, job=job
+                )
+                _sync_file(staging)
+
+            def ready() -> None:
+                _check_cancelled(cancelled)
+                _check_output_path(snapshot_fd, job.destination_fd, job.staging_fd)
+
+            job.publish(ready)
+        return integrity
 
 
 @contextmanager
@@ -325,30 +375,33 @@ def _completed_manifest(
 
 def _archive_directories(
     snapshot_fd: int,
-    index: TransportIndex,
+    archives: tuple[TransportArchive, ...],
     selection: set[ComponentId] | None = None,
+    *,
+    staged: bool = False,
 ) -> Iterator[tuple[TransportArchive, int]]:
     components: dict[ComponentId, list[TransportArchive]] = {}
-    for archive in index.archives:
+    for archive in archives:
         components.setdefault(archive.component_id, []).append(archive)
     if selection is None:
+        metadata = set() if staged else {_INDEX, _MANIFEST, _SIGNATURE}
         _check_entries(
             snapshot_fd,
-            {_INDEX, _SIGNATURE, _MANIFEST, *map(str, components)},
+            metadata | set(map(str, components)),
             "snapshot",
         )
     elif not selection.issubset(components):
         raise ArchiveError("A requested component is absent from the signed snapshot.")
-    for component, archives in components.items():
+    for component, component_archives in components.items():
         if selection is not None and component not in selection:
             continue
         with _child_directory(snapshot_fd, str(component)) as component_fd:
             _check_entries(
                 component_fd,
-                {str(archive.archive_id) for archive in archives},
+                {str(archive.archive_id) for archive in component_archives},
                 "snapshot component",
             )
-            for archive in archives:
+            for archive in component_archives:
                 with _child_directory(
                     component_fd, str(archive.archive_id)
                 ) as archive_fd:
@@ -360,35 +413,47 @@ def _verify_snapshot_parts(
     index: TransportIndex,
     cancelled: Callable[[], bool] | None,
 ) -> None:
-    for archive, archive_fd in _archive_directories(snapshot_fd, index):
+    for archive, archive_fd in _archive_directories(snapshot_fd, index.archives):
         _verify_parts(archive_fd, archive, None, cancelled)
     _check_cancelled(cancelled)
 
 
 def _encrypt_manifest(
     snapshot: SnapshotManifest,
-    output: Path,
+    directory: int,
     recipients: list[str],
     cancelled: Callable[[], bool] | None,
+    job: StorageJob | None = None,
 ) -> ArchiveIntegrity:
     data = snapshot.to_json().encode("utf-8")
     _check_metadata_size(data, _METADATA_LIMIT, "snapshot manifest")
     with (
         _sealed_input(data) as source,
-        _new_file(output) as encrypted,
+        _new_file(_fd_path(directory) / _MANIFEST) as encrypted,
         ExitStack() as children,
     ):
         pipeline = _Pipeline(children, cancelled)
-        pipeline.start(
+        child = pipeline.start(
             "age manifest encryption",
             [_tool("age"), "--encrypt", *recipients, "--", "-"],
             stdin=source,
-            stdout=encrypted,
+            stdout=encrypted if job is None else subprocess.PIPE,
         )
+        if job is not None:
+            ciphertext = cast(BinaryIO, child.stdout)
+            with selectors.DefaultSelector() as readable:
+                readable.register(ciphertext, selectors.EVENT_READ)
+                while True:
+                    pipeline.check()
+                    if not readable.select(_CANCELLATION_INTERVAL):
+                        continue
+                    chunk = os.read(ciphertext.fileno(), job.policy.buffer_size)
+                    if not chunk:
+                        break
+                    job.write(encrypted, chunk)
         pipeline.wait()
         _sync_file(encrypted)
-    with _open_directory(output.parent) as fd:
-        return _integrity(_read_metadata(fd, output.name, _METADATA_LIMIT))
+    return _integrity(_read_metadata(directory, _MANIFEST, _METADATA_LIMIT))
 
 
 def _decrypt_manifest(

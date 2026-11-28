@@ -57,7 +57,14 @@ The project owner on GitHub is `Stoyalo1`.
 
 - Optional portable TAR export and verified import preserve the original signatures and ciphertext. The multipart format remains the default. [Portable format](docs/backup-format.md#optional-portable-tar)
 - Complete and selective recovery passed with Telega Backup and independent GNU/Linux tools on a disposable multi-application snapshot. The non-root AMD64 Docker smoke test passed. ARM64 and production recovery verification remain open. [Archive engine review](docs/architecture.md#m01-archive-engine-review)
-- Awaiting project manager review and hosted verification after publication.
+- Published. Both hosted Python jobs and the secret scan passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46108430648)
+
+## M01-005
+
+- The final archive engine milestone adds direct-to-parts capture, managed staging for capture, export, import and reassembly, registered-secret exclusion and explicit publication durability results.
+- The Linux AMD64 benchmark measured approximately half the peak staging bytes for a fully allocated 1 GiB synthetic fixture. Independent recovery continues to use the signed version 1 format. [Backup format](docs/backup-format.md) [Threat model](docs/threat-model.md)
+- The non-root AMD64 image passed signed capture, portable export and import, reassembly and independent recovery. ARM64 and physical power-loss verification remain open.
+- Awaiting project manager review. Hosted CI verification follows publication.
 
 ## Remaining verification tasks
 

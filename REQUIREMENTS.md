@@ -10,6 +10,14 @@
 - Approve AMD64 and ARM64 as target architectures; test status must remain separately documented.
 - Use the initial Ubuntu 24.04 LTS, ext4 and Docker Compose production baseline only for later integration work.
 
+## Archive and recovery requirements
+
+- Preserve provider-independent recovery with standard Linux tools, trusted Minisign verification keys and age recovery identities kept separately from the backup host.
+- Stream encrypted data with bounded buffers, configurable compression and conservative storage checks on the actual destination filesystem. Avoid staging a second full copy during multipart capture.
+- Use least privilege, owner-only staging and explicit secret exclusion. Protect active jobs, refuse unknown artifacts and filesystem boundaries during cleanup, and preserve original data and completed snapshots.
+- Verify ciphertext and authenticated metadata before publication. Synchronize data and directories, publish atomically without overwriting, and report uncertainty if post-publication synchronization fails.
+- Test capture and independent recovery with allocated synthetic data and exercise disk, process, publication and trust failures. Record filesystem, privilege and architecture limits.
+
 ## Deferred engineering requirements
 
 - Multiple mounted filesystems.
@@ -17,8 +25,7 @@
 - PostgreSQL, MySQL, MariaDB, SQLite and Redis.
 - Docker Compose application dependencies.
 - Backup datasets larger than 100 GB.
-- Configurable temporary storage directories.
-- Resource-conscious compression and encryption.
-- Portable recovery onto different hardware.
+- Production storage configuration across filesystems.
+- Recovery onto different hardware, including ARM64 verification.
 
-These deferred requirements are recorded here and are not implemented by M00-001 or M00-001-FIX-001.
+These requirements remain open for production integration.

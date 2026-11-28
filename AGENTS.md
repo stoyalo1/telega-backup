@@ -35,10 +35,15 @@
 - Never store private keys, Telegram tokens or database passwords in source files or public examples.
 - Public examples must contain placeholders only.
 - Encryption keys must not be stored beside encrypted backups as an implicit policy.
+- Retain native age encryption, Minisign signatures and independently trusted verification keys for signed snapshots. Keep private recovery identities off the capture host.
+- Keep signing keys and registered secrets outside selected data. Require explicit evidence that registered secrets and their aliases are excluded.
+- Use least privilege and owner-only staging. Verify ownership markers, OS locks and mount boundaries before cleanup. Preserve active jobs, unknown artifacts, original data and completed snapshots.
 
 ## Engineering requirements
 
-The implementation must eventually consider multiple mounted filesystems, Docker named and bind mounts, PostgreSQL, MySQL, MariaDB, SQLite, Redis, Docker Compose dependencies, datasets larger than 100 GB, configurable temporary storage, resource-conscious compression/encryption, and portable recovery onto different hardware. These remain deferred requirements unless explicitly assigned.
+Production integration must consider multiple mounted filesystems, Docker named and bind mounts, PostgreSQL, MySQL, MariaDB, SQLite, Redis, Docker Compose dependencies, datasets larger than 100 GB and portable recovery onto different hardware.
+
+Keep bounded streaming and independent recovery with standard Linux tools as permanent requirements. Measure regressions using allocated synthetic datasets. Check available storage and staging limits during writes, verify and synchronize before atomic no-overwrite publication, and report durability uncertainty for a visible output when synchronization fails.
 
 ## Testing expectations
 
