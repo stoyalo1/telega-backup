@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M03-001
+
+- Preview authenticated recovery for whole snapshots, selected components and consistency groups with transitive dependencies.
+- Stream verified version 1 ciphertext into a private, descriptor-anchored extraction tree and publish it atomically after authentication and filesystem checks.
+- Open authenticated snapshot readers from signed catalogs for planning and safe extraction. Preserve the existing TAR recovery interfaces.
+
 ## 0.0.1 — M02-007
 
 - Isolate the raw Telegram Bot API behind a request guard and add optional ciphertext-only local-path uploads for managed rolling parts.

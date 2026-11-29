@@ -1,6 +1,7 @@
 """Discover, publish and recover from authenticated Telegram catalog packages."""
 
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -59,6 +60,7 @@ from .telegram_storage import (
     TelegramVerification,
     _cache_id,
     _exclude_cache,
+    _TelegramDownload,
 )
 
 CatalogSource = bytes | Path | CatalogObject | None
@@ -161,6 +163,35 @@ class TelegramCatalog:
         cancelled: CancellationCheck | None = None,
     ) -> CatalogRecovery:
         """Recover an independently selected identity using authenticated object locators."""
+        with self.open_snapshot(
+            identity,
+            source=source,
+            fetch_predecessor=fetch_predecessor,
+            progress=progress,
+            cancelled=cancelled,
+        ) as (reader, selection):
+            paths = _recover_snapshot(
+                reader,
+                output,
+                identity_file=identity_file,
+                component_ids=component_ids,
+                storage=storage or StorageManager(),
+                check_location=reader.check_recovery_location,
+                cancelled=cancelled,
+            )
+        return CatalogRecovery(paths, selection.signed.checkpoint, selection.freshness)
+
+    @contextmanager
+    def open_snapshot(
+        self,
+        identity: SnapshotIdentity,
+        *,
+        source: CatalogSource = None,
+        fetch_predecessor: Callable[[CatalogObject], bytes] | None = None,
+        progress: ProgressCallback | None = None,
+        cancelled: CancellationCheck | None = None,
+    ) -> Iterator[tuple[_TelegramDownload, CatalogSelection]]:
+        """Open an authenticated reader through a signed catalog for recovery planning or execution."""
         if not self.config.scope.contains(identity):
             raise CatalogConflict(
                 "The requested snapshot belongs to a different repository or server."
@@ -194,16 +225,7 @@ class TelegramCatalog:
             with self._provider._open(
                 cache, receipt, self.config.snapshot_keys, progress, cancelled
             ) as reader:
-                paths = _recover_snapshot(
-                    reader,
-                    output,
-                    identity_file=identity_file,
-                    component_ids=component_ids,
-                    storage=storage or StorageManager(),
-                    check_location=partial(_exclude_cache, cache),
-                    cancelled=cancelled,
-                )
-        return CatalogRecovery(paths, selection.signed.checkpoint, selection.freshness)
+                yield reader, selection
 
     def _select(
         self,

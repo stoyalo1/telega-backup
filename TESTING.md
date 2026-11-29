@@ -54,6 +54,8 @@ Run `uv run --locked pytest tests/integration/test_telegram_live_harness.py` and
 
 Run `uv run --locked pytest tests/integration/test_telegram_gateway.py tests/integration/test_telegram_verifier.py` for changes to the guard or native verifier. Validate the `telegram`, `telegram-cli` and `telegram-rolling` profiles with placeholders. Authorized rolling drills should use allocated fixtures exceeding the configured window and measure application staging, HTTP spool, verifier files and state, and combined allocation without counting a shared outbox inode twice. Use fresh state and API volumes for recovery. [Verifier design](docs/telegram-verification-design.md)
 
+For safe extraction, run `uv run --locked pytest tests/integration/test_safe_recovery.py tests/integration/test_remote_catalog.py`. Exercise both signed malicious inputs and interrupted restores. Verify the recovery preview leaves destinations untouched, and run the installed non-root AMD64 path on allocated disposable data when changing the streaming or publication code. [Recovery design](docs/architecture.md#recovery-planning-and-safe-extraction)
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

@@ -463,9 +463,15 @@ def _decrypt_manifest(
     identity_file: str | os.PathLike[str],
     cancelled: Callable[[], bool] | None,
 ) -> SnapshotManifest:
+    with _regular_file(identity_file, "recovery identity") as key:
+        return _decrypt_manifest_with_key(encrypted, key.fileno(), cancelled)
+
+
+def _decrypt_manifest_with_key(
+    encrypted: bytes, key_fd: int, cancelled: Callable[[], bool] | None
+) -> SnapshotManifest:
     with (
         _sealed_input(encrypted) as source,
-        _regular_file(identity_file, "recovery identity") as key,
         ExitStack() as children,
     ):
         pipeline = _Pipeline(children, cancelled)
@@ -475,13 +481,13 @@ def _decrypt_manifest(
                 _tool("age"),
                 "--decrypt",
                 "--identity",
-                str(_fd_path(key.fileno())),
+                str(_fd_path(key_fd)),
                 "--",
                 "-",
             ],
             stdin=source,
             stdout=subprocess.PIPE,
-            pass_fds=(key.fileno(),),
+            pass_fds=(key_fd,),
         )
         while True:
             pipeline.check()

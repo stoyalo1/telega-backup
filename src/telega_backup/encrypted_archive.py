@@ -8,8 +8,8 @@ import shutil
 import stat
 import subprocess  # nosec B404
 import tarfile
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Generator, Iterable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -225,7 +225,7 @@ def _start_recovery(
     with cast(BinaryIO, age.stdout) as compressed:
         zstd = pipeline.start(
             "Zstandard decompression",
-            [_tool("zstd"), "-q", "--decompress", "--stdout", "-"],
+            [_tool("zstd"), "-q", "-M128MB", "--decompress", "--stdout", "-"],
             stdin=compressed,
             stdout=output,
         )
@@ -243,12 +243,27 @@ def _recover_stream(
     """Decode provider chunks into private staging without an assembled ciphertext file."""
     with (
         _input_file(identity_file, "recovery identity") as key,
-        ExitStack() as children,
+        closing(
+            _decoded_tar(
+                ciphertext, key.fileno(), expected, job.policy.buffer_size, cancelled
+            )
+        ) as blocks,
     ):
+        for block in blocks:
+            job.write(target, block)
+
+
+def _decoded_tar(
+    ciphertext: Iterator[bytes],
+    key_fd: int,
+    expected: ArchiveIntegrity,
+    buffer_size: int,
+    cancelled: Callable[[], bool] | None,
+) -> Generator[bytes, None, None]:
+    """Yield provisional TAR bytes and verify the pipeline when consumed to EOF."""
+    with ExitStack() as children:
         pipeline = _Pipeline(children, cancelled)
-        age, zstd = _start_recovery(
-            pipeline, key.fileno(), subprocess.PIPE, subprocess.PIPE
-        )
+        age, zstd = _start_recovery(pipeline, key_fd, subprocess.PIPE, subprocess.PIPE)
         intake = cast(BinaryIO, age.stdin)
         outlet = cast(BinaryIO, zstd.stdout)
         size = 0
@@ -262,7 +277,7 @@ def _recover_stream(
                 pipeline.check()
                 for ready, events in pipes.select(_CANCELLATION_INTERVAL):
                     if events & selectors.EVENT_READ:
-                        data = os.read(ready.fd, job.policy.buffer_size)
+                        data = os.read(ready.fd, buffer_size)
                         if not data:
                             pipes.unregister(outlet)
                             continue
@@ -271,8 +286,8 @@ def _recover_stream(
                             raise ArchiveError(
                                 "The recovered TAR exceeds its protected size."
                             )
-                        job.write(target, data)
                         digest.update(data)
+                        yield data
                     else:
                         if not pending:
                             chunk = next(ciphertext, None)

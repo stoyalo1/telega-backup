@@ -25,6 +25,7 @@ telega-backup/
 - `telega_backup.storage` manages storage policy, private staging, cooperating job limits, crash inspection and durable publication for signed capture, portable transfer and reassembly.
 - `telega_backup.archive_parts` streams ciphertext into opaque part files and verifies bytes in the order authenticated by the snapshot reader.
 - `telega_backup.snapshot` publishes and verifies signed local snapshots and prepares validated TAR payloads for disposable recovery. `telega_backup.signatures` uses Minisign with signing and trust keys supplied outside the snapshot.
+- `telega_backup.recovery` plans extraction from any authenticated snapshot reader. `telega_backup.safe_tar` validates and writes the decrypted stream under private directory descriptors.
 - `telega_backup.portable_export` streams signed objects into an optional plain TAR and verifies a staged import using the original signature, signed IDs and checksums.
 - `telega_backup.storage_provider` defines opaque object references, transfer sessions and provider capabilities. `telega_backup.local_storage` publishes reference snapshots and `telega_backup.snapshot_transfer` transfers version 1 objects and prepares verified recovery payloads. [Provider design](storage-providers.md)
 - `telega_backup.telegram_storage` maps signed objects to bot-scoped document receipts. Its bounded HTTP client handles definite rejections and uncertain acknowledgements separately. [Telegram storage](telegram-storage.md)
@@ -43,11 +44,46 @@ The engine reads a live filesystem. Application coordination and database consis
 
 ## Managed staging and publication
 
-The storage manager creates a dedicated `.telega-staging` root in the configured base or destination parent. A job has a private UUID directory, a versioned ownership marker tied to the root and job inodes, and an exclusive OS lock held on an open directory descriptor. A registry lock coordinates admission and cleanup. Cleanup skips active locks and refuses unknown layouts, links, unrecognized owners and unexpected mount IDs. Inspection reports counts without paths or credentials. A process killed before creating a valid marker can leave an unrecognized entry for operator inspection. [Linux advisory locks](https://man7.org/linux/man-pages/man2/flock.2.html) [Mount IDs](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+The storage manager creates a dedicated `.telega-staging` root in the configured base or destination parent. A job has a private UUID directory, a versioned ownership marker tied to the root and job inodes, and an exclusive OS lock held on an open directory descriptor. A registry lock coordinates admission and cleanup. Cleanup skips active locks and refuses unrecognized layouts, owners and mount boundaries. In an extraction job it handles links as staged directory entries and never traverses them. Inspection reports counts without paths or credentials. A process killed before creating a valid marker can leave an unrecognized entry for operator inspection. [Linux advisory locks](https://man7.org/linux/man-pages/man2/flock.2.html) [Mount IDs](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
 
 Provider upload uses the existing snapshot staging layout. Provider recovery has a separate marker and layout for temporary verified TARs. It streams signed parts through the standard decryption and decompression pipeline. Recovery publishes the whole selected output atomically after integrity checks.
 
 Admission and writes use application-available blocks and configurable storage limits. Keep staging and publication on the same Linux mount and use a filesystem that supports directory synchronization and `renameat2` with no replacement. Files and relevant staging directories are synchronized before the rename. The destination parent and staging job directory are synchronized after it. A failure at that point raises `PublicationUncertain` and preserves the visible result. Check the expected identity and validate that result before deciding how to proceed. Application-level limits cannot reserve space against unrelated processes. [Available blocks](https://man7.org/linux/man-pages/man3/statvfs.3.html) [Filesystem synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
+## Recovery planning and safe extraction
+
+Open a `SnapshotDownload` through the local provider or `TelegramCatalog.open_snapshot`. `plan_recovery` independently verifies the signed envelope against the expected snapshot identity and trusted keys, then decrypts the protected manifest with a supplied owner-only age identity. It reads destination and staging information without creating either. The human and JSON previews include required logical object IDs and sizes, dependency closure, destination paths, conflicts, available bytes and the limits of version 1 metadata. The download estimate covers the envelope and selected parts. The extraction estimate uses protected TAR sizes because version 1 has no member inventory. Actual allocation depends on sparse extents, metadata and block size.
+
+Use `component_ids` for a subset or `group_ids` for every member of the listed consistency groups. Both expand transitive component dependencies. A component selection can include only part of a consistency group and the preview flags that case. Omit both arguments for a complete snapshot. A newly published destination has an owner-only wrapper with each archive in its own `<component-id>/<archive-id>/` directory. Keep staging and destination outside provider data and recorded absolute source roots.
+
+```python
+from telega_backup.recovery import plan_recovery, restore_snapshot
+
+options = dict(
+    expected_identity=expected_snapshot,
+    trusted_keys=independent_verification_keys,
+    identity_file=recovery_identity_file,
+    group_ids=(application_group_id,),
+)
+
+with provider.open_snapshot(
+    expected_snapshot, trusted_keys=independent_verification_keys
+) as reader:
+    preview = plan_recovery(reader, new_destination, **options)
+    print(preview.to_text())  # Use preview.to_json() for JSON.
+
+# After reviewing the preview, reopen the reader and authorize the new destination.
+with provider.open_snapshot(
+    expected_snapshot, trusted_keys=independent_verification_keys
+) as reader:
+    restored = restore_snapshot(reader, new_destination, **options)
+```
+
+Execution authenticates again and verifies signed parts and their ordered aggregate. Age and Zstandard feed the TAR parser directly. The extractor checks the complete protected TAR digest and both subprocess exits, then publishes only after all archive trees pass validation. Ciphertext reassembly and a complete plaintext TAR are unnecessary. Pass the same cancellation callback when opening a provider reader and when planning or restoring to cover provider calls and local work. [Independent manual recovery](backup-format.md#manual-emergency-recovery)
+
+The parser admits regular files, directories, contained relative symlinks, and hard links to earlier regular files in the same archive. Parents must appear before children. It rejects path traversal, absolute names, duplicate entries, unsupported structural extensions and special files. It preserves ordinary modes, modification times, safe links, GNU PAX 1.0 sparse extents and supported `user.*` attributes on files and directories. It maps ownership to the recovery account and omits privileged mode bits, inherited and archived ACLs and non-user attributes. Member paths, PAX headers, sparse maps and accumulated metadata have separate bounded limits. Overly large metadata fails closed. [GNU TAR sparse format](https://www.gnu.org/software/tar/manual/tar.html#PAX-Format_002c-Version-1_002e0)
+
+Recovery assumes a trusted unprivileged account and filesystem. If an interruption leaves a finalized directory inaccessible to the recovery user before publication, inspection can refuse cleanup and preserve the private job. Service activation, in-place restoration and database replay remain deferred.
 
 ## M01 archive engine review
 
@@ -71,6 +107,6 @@ Deployment roles are separated as follows.
 
 - **Application** owns configuration and coordinates work requests. The future dashboard runs at this boundary with application-level permissions.
 - **Privileged backup worker** performs explicitly authorized operations on selected filesystems, containers and service data. Its separate identity limits privileged access to the work it is assigned.
-- **Telegram Bot API service** is an optional unprivileged container on a private bridge with separate outbound access. The application writes multipart streams and reads only the dedicated document cache mount. API working state and temporary files stay on server-only volumes. [Telegram deployment](telegram-storage.md#install-with-docker-compose-or-dockge)
+- **Telegram Bot API service** is an optional unprivileged container with a private guard and separate outbound access. Prefer guarded outbox uploads for self-hosted rolling captures. Multipart serves as the fallback and carries envelope and catalog documents. API working state and temporary files stay on server-only volumes. [Telegram deployment](telegram-storage.md#install-with-docker-compose-or-dockge)
 
 Application processes can emit to Docker logs or use private file rotation. The Telegram API container disables access logs and Docker log collection to protect the token-bearing HTTP routes.

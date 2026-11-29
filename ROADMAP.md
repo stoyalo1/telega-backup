@@ -70,4 +70,8 @@ Evaluate verifier-specific Telegram locators and a bounded independent readback 
 
 ## M02-007 — Final remote recovery validation
 
-The guarded local-path and two-bot Compose workflow passed a moderate live drill with full and selective restoration from fresh application and Bot API state. Native full-part, pin-based discovery and ARM64 verification remain pending. [Live evidence](docs/telegram-verification-design.md) [M06 retention and rollover plan](docs/remote-catalog.md#retention-and-rollover)
+The guarded outbox and two-bot workflow passed the moderate and full-part AMD64 live drills, including native verification of a 1,900,000,000-byte part and pinned catalog recovery from fresh application and API state. Guarded outbox is preferred for the self-hosted rolling profile with multipart fallback. ARM64 verification remains open. Future work can avoid the second native aggregate read only with authenticated ordered readback and durable evidence. M06 still needs authorized retention tests and a signed catalog rollover protocol. [Live evidence](docs/telegram-verification-design.md) [M06 retention and rollover plan](docs/remote-catalog.md#retention-and-rollover)
+
+## M03-001 — Recovery planning and safe extraction
+
+Preview signed snapshots, selected components and consistency groups. Stream authenticated version 1 objects into a private extraction job and publish a new destination after the full pipeline and archive checks succeed. Preserve the verified TAR and independent Linux recovery procedures. [Recovery design](docs/architecture.md#recovery-planning-and-safe-extraction)

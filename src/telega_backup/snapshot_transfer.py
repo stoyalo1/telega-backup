@@ -177,15 +177,30 @@ def _archive_chunks(
     digest = hashlib.sha256()
     size = 0
     for part in archive.parts:
+        part_digest = hashlib.sha256()
+        part_size = 0
         with reader.download_object(ObjectId(part.part_id)) as chunks:
             for chunk in chunks:
+                if type(chunk) is not bytes or not chunk:
+                    raise IntegrityError(
+                        "A provider returned an invalid ciphertext block."
+                    )
+                part_size += len(chunk)
+                if part_size > part.integrity.size_bytes:
+                    raise IntegrityError("A ciphertext part exceeds its signed size.")
                 size += len(chunk)
                 if size > archive.ciphertext.size_bytes:
                     raise IntegrityError(
                         "The archive ciphertext exceeds its signed size."
                     )
                 digest.update(chunk)
+                part_digest.update(chunk)
                 yield chunk
+        if (
+            part_size != part.integrity.size_bytes
+            or part_digest.hexdigest() != part.integrity.sha256
+        ):
+            raise IntegrityError("A ciphertext part differs from its signed integrity.")
     if (
         size != archive.ciphertext.size_bytes
         or digest.hexdigest() != archive.ciphertext.sha256

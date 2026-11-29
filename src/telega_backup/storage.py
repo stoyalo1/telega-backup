@@ -36,6 +36,10 @@ class StagingLayout(StrEnum):
     SNAPSHOT = "snapshot"
     RECOVERY = "recovery"
     ROLLING = "rolling"
+    EXTRACTION = "extraction"
+
+
+MAX_EXTRACTION_DEPTH = 64
 
 
 @dataclass(frozen=True)
@@ -531,6 +535,12 @@ def _job_layout(root: int, job: int) -> StagingLayout:
 
 
 def _valid_child(name: str, directory: bool, depth: int, layout: StagingLayout) -> bool:
+    if layout is StagingLayout.EXTRACTION:
+        if depth == 0:
+            return name == _PAYLOAD if directory else name == _JOB
+        if depth <= 2:
+            return directory and _is_id(name)
+        return depth < 3 + MAX_EXTRACTION_DEPTH
     if layout is StagingLayout.RECOVERY:
         match depth:
             case 0:
@@ -562,11 +572,12 @@ def _walk(
     """Inspect only the known job layout and never follow a link or mount."""
     used = 0
     for name in os.listdir(fd):
-        with _node(fd, name, mount) as (node, state):
+        extracted = layout is StagingLayout.EXTRACTION and depth >= 2
+        with _node(fd, name, mount, extracted=extracted) as (node, state):
             is_dir = stat.S_ISDIR(state.st_mode)
             if not _valid_child(name, is_dir, depth, layout):
                 raise ArchiveError("The staging job contains an unknown artifact.")
-            used += _allocated(state)
+            used += state.st_blocks * 512 if extracted else _allocated(state)
             if is_dir:
                 with _directory(name, fd) as child:
                     if (
@@ -592,15 +603,22 @@ def _walk(
 
 
 @contextmanager
-def _node(parent: int, name: str, mount: int) -> Iterator[tuple[int, os.stat_result]]:
+def _node(
+    parent: int, name: str, mount: int, *, extracted: bool = False
+) -> Iterator[tuple[int, os.stat_result]]:
     node = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
     try:
         state = os.fstat(node)
-        regular = stat.S_ISREG(state.st_mode) and state.st_nlink == 1
+        regular = stat.S_ISREG(state.st_mode) and (extracted or state.st_nlink == 1)
+        allowed = (
+            regular
+            or stat.S_ISDIR(state.st_mode)
+            or (extracted and stat.S_ISLNK(state.st_mode))
+        )
         if (
-            not (regular or stat.S_ISDIR(state.st_mode))
+            not allowed
             or state.st_uid != os.geteuid()
-            or state.st_mode & 0o077
+            or state.st_mode & (0o7000 if extracted else 0o077)
             or _mount_id(node) != mount
         ):
             raise ArchiveError(

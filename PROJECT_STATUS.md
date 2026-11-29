@@ -105,9 +105,16 @@ The project owner on GitHub is `Stoyalo1`.
 
 ## M02-007
 
-- The Compose guard isolates local-path sends to checked ciphertext in a restricted outbox. The optional native verifier uses a separate bot, cache and state. Multipart remains the default. [Compose and Dockge deployment](docs/telegram-storage.md)
-- The AMD64 moderate live drill uploaded and released eight parts through a three-part buffer. A clean recovery app and fresh Bot API storage recovered both components and the selected component with all fixture digests matching. [Measured live evidence](docs/telegram-verification-design.md)
-- Native verification of a full-size part, live pin discovery and ARM64 remain pending. Retention and catalog rollover are specified for future work. [Retention and rollover](docs/remote-catalog.md#retention-and-rollover)
+- The Compose guard isolates local-path sends to checked ciphertext in a restricted outbox. Guarded outbox is preferred for the self-hosted rolling profile with separate verifier state. Keep multipart as the fallback. [Compose and Dockge deployment](docs/telegram-storage.md)
+- The AMD64 moderate and full-part drills passed, including independent native verification of a 1,900,000,000-byte part, live pin discovery and full and selective recovery from fresh application and API state. ARM64 remains unverified. [Measured live evidence](docs/telegram-verification-design.md)
+- Published at `773e41c`. Python 3.12, Python 3.14 and the secret scan passed. [Hosted CI](https://github.com/stoyalo1/telega-backup/actions/runs/46205270838)
+
+## M03-001
+
+- Recovery planning authenticates the signed snapshot, expands dependencies and consistency groups, and previews destinations and capacity without creating them.
+- The secure extractor streams age and Zstandard output into a private tree and publishes only a complete verified version 1 restore to a new destination. Existing verified TAR recovery remains available. [Recovery design](docs/architecture.md#recovery-planning-and-safe-extraction)
+- The 238 targeted tests passed on Python 3.12.16. The offline non-root AMD64 test recovered a 96 MiB allocated fixture and a second component with matching sizes and digests. Peak staging was 96.05 MiB.
+- Additional native aggregate readback remains a performance opportunity. ARM64, retention and catalog rollover remain open. [Storage roadmap](ROADMAP.md#m02-007--final-remote-recovery-validation)
 
 ## Remaining verification tasks
 

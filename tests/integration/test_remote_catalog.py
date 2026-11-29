@@ -54,6 +54,7 @@ from telega_backup.manifests import (
     SnapshotManifest,
     SourceMetadata,
 )
+from telega_backup.recovery import plan_recovery, restore_snapshot
 from telega_backup.signatures import _sign_bytes
 from telega_backup.snapshot_capture import capture_snapshot
 from telega_backup.snapshot_transfer import upload_snapshot
@@ -104,6 +105,37 @@ def _pin(trial: Trial, publication) -> Document:
     document = trial.server.remote[location.file_id]
     trial.server.pinned = document
     return document
+
+
+def test_secure_extraction_uses_authenticated_catalog_reader(
+    trial, tmp_path, monkeypatch
+):
+    catalog, writer, _ = _setup(trial, tmp_path)
+    head = writer.publish_snapshot(trial.identity, initialize=True, **_keys(trial))
+    cold = Server(tmp_path / "cold-extraction", trial.server.remote)
+    cold.pinned = _pin(trial, head)
+    cold.posting = False
+    cold.member_status = "member"
+    monkeypatch.setattr(
+        telegram_api, "HTTPConnection", lambda *_args, **_kw: Connection(cold)
+    )
+    config = replace(catalog.config, checkpoint=head.checkpoint)
+    recovery_catalog = TelegramCatalog(trial.provider(alternate=cold), config)
+    output = tmp_path / "tree"
+    with recovery_catalog.open_snapshot(trial.identity) as (reader, selected):
+        assert selected.freshness is CatalogFreshness.CHECKPOINT_VERIFIED
+        params = dict(
+            expected_identity=trial.identity,
+            trusted_keys=config.snapshot_keys,
+            identity_file=trial.recovery,
+            storage=_storage(),
+        )
+        object_fetches = list(cold.requested_files)
+        plan = plan_recovery(reader, output, **params)
+        assert not plan.issues and not output.exists()
+        assert object_fetches == cold.requested_files
+        result = restore_snapshot(reader, output, **params)
+    assert (result.paths[0] / "binary.bin").read_bytes() == b"\x00\xff\x10\x80"
 
 
 def _capture_second(trial: Trial, tmp_path: Path):

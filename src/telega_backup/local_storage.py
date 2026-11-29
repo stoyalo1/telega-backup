@@ -176,6 +176,7 @@ class LocalStorageProvider:
             index = _authenticate_envelope(envelope, identity, trusted_keys, cancelled)
             reader = _LocalDownload(
                 snapshot,
+                root,
                 index,
                 envelope,
                 self._storage.policy.buffer_size,
@@ -462,6 +463,7 @@ class _LocalDownload:
     def __init__(
         self,
         root: int,
+        store: int,
         index: TransportIndex,
         envelope: SnapshotEnvelope,
         buffer_size: int,
@@ -469,6 +471,7 @@ class _LocalDownload:
         cancelled: CancellationCheck | None,
     ) -> None:
         self._root = root
+        self._store = store
         self._index = index
         self._envelope = envelope
         self._objects = _snapshot_objects(index, envelope)
@@ -488,6 +491,18 @@ class _LocalDownload:
     @property
     def objects(self) -> tuple[ObjectSpec, ...]:
         return tuple(item.spec for item in self._objects.values())
+
+    def check_recovery_location(
+        self, destination: int, staging: int, registry: int | None
+    ) -> None:
+        if not self._active:
+            raise ProviderError("The local snapshot download session has closed.")
+        try:
+            _check_output_path(self._store, destination, staging, registry)
+        except ArchiveError:
+            raise UnsafeStoragePath(
+                "Restore outside the local provider store."
+            ) from None
 
     def close(self) -> None:
         self._active = False

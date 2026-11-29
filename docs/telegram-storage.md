@@ -100,6 +100,8 @@ The verifier uses its own bot's reference to retrieve the acknowledged channel m
 
 ### Guarded local-path uploads
 
+Prefer guarded outbox uploads for the self-hosted rolling profile with an isolated gateway and same-filesystem outbox. The configuration defaults to multipart, which remains the fallback for other deployment layouts and transfers.
+
 Set `TELEGA_TELEGRAM_UPLOAD_MODE=outbox` to send managed rolling parts without HTTP file spooling. The request carries opaque snapshot, job, attempt and object IDs. The guard checks the private, active upload intent and the exact part size, digest, ownership and inode. It creates one read-only-to-the-API alias on the same filesystem. The API sees only the outbox volume subdirectory. The guard generates the sole local file path and denies caller-supplied paths. The application cannot open the outbox mount or the backend listener. Keep credentials, sources and unrelated application data on separate mounts. Envelope and catalog objects use guarded multipart, as do rolling captures with application-side payload throttling. [Local Bot API](https://core.telegram.org/bots/api#using-a-local-bot-api-server)
 
 An ambiguous response preserves the source part and the outbox alias and blocks further outbox sends. Quiesce both roles before examining the private transfer journal and outbox. Reconcile against the exact approved message and independently verify its bytes. Preserve the original staged file and ambiguous evidence during review. See the rolling reconciliation procedure before returning the outbox to service. [Rolling reconciliation](rolling-uploads.md#journal-and-reconciliation)

@@ -516,7 +516,7 @@ class TelegramStorageProvider:
         trusted_keys: Iterable[Path | _PublicKey],
         progress: ProgressCallback | None,
         cancelled: CancellationCheck | None,
-    ) -> Iterator[SnapshotDownload]:
+    ) -> Iterator["_TelegramDownload"]:
         records = self._validate_receipts(receipt)
         self._api.validate_destination(cancelled, posting=False)
         metadata = []
@@ -790,6 +790,13 @@ class _TelegramDownload:
     @property
     def objects(self) -> tuple[ObjectSpec, ...]:
         return tuple(item.object for item in self._objects.values())
+
+    def check_recovery_location(
+        self, destination: int, staging: int, registry: int | None
+    ) -> None:
+        if not self._active:
+            raise ProviderError("The Telegram download session has closed.")
+        _exclude_cache(self._cache, destination, staging, registry)
 
     def close(self) -> None:
         self._active = False
