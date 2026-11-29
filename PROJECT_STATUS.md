@@ -115,6 +115,13 @@ The project owner on GitHub is `Stoyalo1`.
 - The secure extractor streams age and Zstandard output into a private tree and publishes only a complete verified version 1 restore to a new destination. Existing verified TAR recovery remains available. [Recovery design](docs/architecture.md#recovery-planning-and-safe-extraction)
 - The 238 targeted tests passed on Python 3.12.16. The offline non-root AMD64 test recovered a 96 MiB allocated fixture and a second component with matching sizes and digests. Peak staging was 96.05 MiB.
 - Additional native aggregate readback remains a performance opportunity. ARM64, retention and catalog rollover remain open. [Storage roadmap](ROADMAP.md#m02-007--final-remote-recovery-validation)
+- Published at `d72c9d8`. Python 3.12, Python 3.14 and the secret scan passed. [Hosted CI](https://github.com/stoyalo1/telega-backup/actions/runs/46207499529)
+
+## M03-002
+
+- The recovery API browses fully authenticated version 1 archives and previews file and recursive directory selections. Restore validates every member of the selected archives and publishes a new destination only after the complete streams verify. [Selective recovery design](docs/architecture.md#browsing-and-selective-recovery)
+- The 257 targeted tests passed on Python 3.12.16. In the offline AMD64 test, browsing and recovering a 32 KiB file each read about 96.06 MiB of ciphertext across nine parts. Recovery used 68 KiB of peak allocated staging.
+- Ready for project manager review. Hosted CI for this milestone follows publication.
 
 ## Remaining verification tasks
 

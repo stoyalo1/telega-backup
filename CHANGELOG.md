@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M03-002
+
+- Browse and search fully authenticated version 1 archives through the recovery API.
+- Preview and recover individual files and recursive directories to a new destination, including required hard-link targets. Validate unselected entries and the complete encrypted stream before publication.
+- Report archive bytes processed, selected stored and logical sizes, and recovered tree allocation.
+
 ## 0.0.1 — M03-001
 
 - Preview authenticated recovery for whole snapshots, selected components and consistency groups with transitive dependencies.

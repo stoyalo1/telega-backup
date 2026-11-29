@@ -24,6 +24,7 @@ from test_telegram_storage import (
 from test_telegram_storage import trial as trial
 
 from telega_backup import telegram_api
+from telega_backup.archive_selection import ArchiveSelection
 from telega_backup.catalog import (
     MAX_CATALOG_OBJECTS,
     MAX_CATALOG_PACKAGE_BYTES,
@@ -54,7 +55,7 @@ from telega_backup.manifests import (
     SnapshotManifest,
     SourceMetadata,
 )
-from telega_backup.recovery import plan_recovery, restore_snapshot
+from telega_backup.recovery import browse_archive, plan_recovery, restore_snapshot
 from telega_backup.signatures import _sign_bytes
 from telega_backup.snapshot_capture import capture_snapshot
 from telega_backup.snapshot_transfer import upload_snapshot
@@ -135,6 +136,24 @@ def test_secure_extraction_uses_authenticated_catalog_reader(
         assert not plan.issues and not output.exists()
         assert object_fetches == cold.requested_files
         result = restore_snapshot(reader, output, **params)
+        archive_id = reader.index.archives[0].archive_id
+        contents = browse_archive(
+            reader,
+            archive_id,
+            expected_identity=trial.identity,
+            trusted_keys=config.snapshot_keys,
+            identity_file=trial.recovery,
+        )
+        assert [row.path for row in contents.search("RÉSUMÉ")] == ["résumé.txt"]
+        selections = (ArchiveSelection(contents, ("nested/subdirectory/example.txt",)),)
+        subset = restore_snapshot(
+            reader, tmp_path / "subset", selections=selections, **params
+        )
+        assert subset.ciphertext_bytes_processed == contents.ciphertext_bytes_processed
+        assert not (subset.paths[0] / "object.bin").exists()
+        assert (
+            subset.paths[0] / "nested/subdirectory/example.txt"
+        ).read_text() == "Synthetic source text.\n"
     assert (result.paths[0] / "binary.bin").read_bytes() == b"\x00\xff\x10\x80"
 
 

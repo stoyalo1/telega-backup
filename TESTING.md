@@ -56,6 +56,8 @@ Run `uv run --locked pytest tests/integration/test_telegram_gateway.py tests/int
 
 For safe extraction, run `uv run --locked pytest tests/integration/test_safe_recovery.py tests/integration/test_remote_catalog.py`. Exercise both signed malicious inputs and interrupted restores. Verify the recovery preview leaves destinations untouched, and run the installed non-root AMD64 path on allocated disposable data when changing the streaming or publication code. [Recovery design](docs/architecture.md#recovery-planning-and-safe-extraction)
 
+For browsing and file selection, include `tests/integration/test_selective_recovery.py`. Exercise late authentication failure and malicious unselected entries after selected data has reached staging. Measure archive body bytes and allocated staging while restoring a small file from a larger dense archive. Include archive parts read, selected logical size, and whether the provider needs separate cache space. [Selective recovery design](docs/architecture.md#browsing-and-selective-recovery)
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

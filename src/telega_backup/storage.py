@@ -567,17 +567,35 @@ def _valid_child(name: str, directory: bool, depth: int, layout: StagingLayout) 
 
 
 def _walk(
-    fd: int, mount: int, depth: int, layout: StagingLayout, *, delete: bool = False
+    fd: int,
+    mount: int,
+    depth: int,
+    layout: StagingLayout,
+    *,
+    delete: bool = False,
+    hardlinks: set[tuple[int, int]] | None = None,
 ) -> int:
     """Inspect only the known job layout and never follow a link or mount."""
     used = 0
+    if hardlinks is None and layout is StagingLayout.EXTRACTION:
+        hardlinks = set()
     for name in os.listdir(fd):
         extracted = layout is StagingLayout.EXTRACTION and depth >= 2
         with _node(fd, name, mount, extracted=extracted) as (node, state):
             is_dir = stat.S_ISDIR(state.st_mode)
             if not _valid_child(name, is_dir, depth, layout):
                 raise ArchiveError("The staging job contains an unknown artifact.")
-            used += state.st_blocks * 512 if extracted else _allocated(state)
+            if (
+                hardlinks is not None
+                and stat.S_ISREG(state.st_mode)
+                and state.st_nlink > 1
+            ):
+                identity = (state.st_dev, state.st_ino)
+                if identity not in hardlinks:
+                    used += state.st_blocks * 512
+                    hardlinks.add(identity)
+            else:
+                used += state.st_blocks * 512 if extracted else _allocated(state)
             if is_dir:
                 with _directory(name, fd) as child:
                     if (
@@ -587,8 +605,18 @@ def _walk(
                         raise ArchiveError(
                             "A staging directory was replaced or crossed a mount."
                         )
-                    used += _walk(child, mount, depth + 1, layout, delete=delete)
-            if delete:
+                    used += _walk(
+                        child,
+                        mount,
+                        depth + 1,
+                        layout,
+                        delete=delete,
+                        hardlinks=hardlinks,
+                    )
+            # Retain the marker if a restrictive extracted directory prevents cleanup.
+            if delete and not (
+                layout is StagingLayout.EXTRACTION and depth == 0 and name == _JOB
+            ):
                 if not os.path.samestat(
                     os.stat(name, dir_fd=fd, follow_symlinks=False), os.fstat(node)
                 ):
@@ -638,6 +666,8 @@ def _delete_job(root: int, job: int, name: str) -> None:
     mount = _mount_id(root)
     _walk(job, mount, 0, layout)
     _walk(job, mount, 0, layout, delete=True)
+    if layout is StagingLayout.EXTRACTION:
+        os.unlink(_JOB, dir_fd=job)
     os.rmdir(name, dir_fd=root)
 
 

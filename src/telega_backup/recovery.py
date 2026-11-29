@@ -12,8 +12,14 @@ from typing import BinaryIO
 
 from .archive import _open_directory
 from .archive_parts import _regular_file, _same_version
+from .archive_selection import (
+    ArchiveContents,
+    ArchiveSelection,
+    ArchiveSelectionPreview,
+    _resolve,
+)
 from .encrypted_archive import _decoded_tar
-from .errors import ArchiveError
+from .errors import ArchiveError, PublicationUncertain
 from .local_storage import _require_outside_snapshots
 from .manifests import (
     ArchiveId,
@@ -24,6 +30,7 @@ from .manifests import (
     SnapshotIdentity,
     SnapshotManifest,
     TransportArchive,
+    TransportIndex,
 )
 from .safe_tar import (
     METADATA_LIMITATIONS,
@@ -31,6 +38,7 @@ from .safe_tar import (
     ExtractionTree,
     _clear_acl,
     _private_subdirectory,
+    _scan_tar,
 )
 from .signatures import _PublicKey
 from .snapshot import _decrypt_manifest_with_key, _integrity
@@ -38,6 +46,7 @@ from .snapshot_transfer import (
     _archive_chunks,
     _authenticate_envelope,
     _cancel_guard,
+    _emit,
     _provider_failures,
 )
 from .storage import (
@@ -59,8 +68,13 @@ from .storage_provider import (
     ObjectId,
     ObjectNotFound,
     ObjectSpec,
+    ProgressCallback,
     ResourceLimitExceeded,
     SnapshotDownload,
+    SnapshotEnvelope,
+    TransferCancelled,
+    TransferProgress,
+    TransferState,
     UnsafeStoragePath,
     metadata_object_id,
 )
@@ -110,6 +124,7 @@ class RecoveryPlan:
     staging_limit_bytes: int | None
     issues: tuple[str, ...]
     warnings: tuple[str, ...]
+    archive_selections: tuple[ArchiveSelectionPreview, ...] = ()
 
     @property
     def estimated_download_bytes(self) -> int:
@@ -118,6 +133,18 @@ class RecoveryPlan:
     @property
     def estimated_extraction_bytes(self) -> int:
         return sum(archive.estimated_extraction_bytes for archive in self.archives)
+
+    @property
+    def estimated_ciphertext_bytes(self) -> int:
+        return sum(archive.ciphertext_bytes for archive in self.archives)
+
+    @property
+    def selected_logical_bytes(self) -> int | None:
+        if not self.archive_selections:
+            return None
+        return sum(
+            selection.selected_logical_bytes for selection in self.archive_selections
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -136,7 +163,10 @@ class RecoveryPlan:
                 for item in self.required_objects
             ],
             "estimated_download_bytes": self.estimated_download_bytes,
+            "estimated_ciphertext_bytes": self.estimated_ciphertext_bytes,
             "estimated_extraction_bytes": self.estimated_extraction_bytes,
+            "selected_logical_bytes": self.selected_logical_bytes,
+            "archive_selections": [item.to_dict() for item in self.archive_selections],
             "destination": str(self.destination),
             "staging_directory": str(self.staging_directory),
             "existing_destination": self.existing_destination,
@@ -164,7 +194,7 @@ class RecoveryPlan:
             f"Staging directory {str(self.staging_directory)!r}",
             f"Existing destination {'yes' if self.existing_destination else 'no entry found'}",
             f"Download estimate {number(self.estimated_download_bytes)} across {len(self.required_objects)} logical objects",
-            f"Extraction estimate {number(self.estimated_extraction_bytes)} from protected TAR sizes",
+            f"Extraction estimate {number(self.estimated_extraction_bytes)}",
             f"Available {number(self.available_bytes)} with reserve {number(self.reserve_bytes)}",
             f"Managed staging limit {number(self.staging_limit_bytes)}",
         ]
@@ -178,6 +208,20 @@ class RecoveryPlan:
             f"Archive {item.archive_id} → {str(item.destination)!r}"
             for item in self.archives
         )
+        for selection in self.archive_selections:
+            lines.append(
+                f"Archive {selection.archive_id} selected logical size {number(selection.selected_logical_bytes)}"
+            )
+            lines.extend(
+                f"Selected path {path!r}" for path in selection.requested_paths
+            )
+            lines.extend(
+                f"Restored member {path!r}" for path in selection.included_paths
+            )
+            lines.extend(
+                f"Required hard-link target {path!r}"
+                for path in selection.hardlink_dependencies
+            )
         lines.extend(
             f"Object {item.object_id} ({item.integrity.size_bytes:,} bytes)"
             for item in self.required_objects
@@ -194,6 +238,115 @@ class RecoveryResult:
     plan: RecoveryPlan
     paths: tuple[Path, ...]
     metadata_warnings: tuple[str, ...]
+    ciphertext_bytes_processed: int = 0
+    allocated_tree_bytes: int = 0
+
+
+@dataclass(slots=True)
+class _ReadProgress:
+    identity: SnapshotIdentity
+    total: int
+    callback: ProgressCallback | None
+    processed: int = 0
+
+    def report(self, state: TransferState, part: ObjectId | None = None) -> None:
+        _emit(
+            self.callback,
+            TransferProgress(self.identity, state, self.processed, self.total, part),
+        )
+
+    def received(self, part: ObjectId, size: int) -> None:
+        self.processed += size
+        self.report(TransferState.DOWNLOADING, part)
+
+    @contextmanager
+    def track(self) -> Iterator[None]:
+        try:
+            self.report(TransferState.DOWNLOADING)
+            yield
+        except TransferCancelled:
+            self.report(TransferState.CANCELLED)
+            raise
+        except PublicationUncertain:
+            self.report(TransferState.UNCERTAIN)
+            raise
+        except BaseException:
+            self.report(TransferState.FAILED)
+            raise
+        else:
+            self.report(TransferState.COMPLETE)
+
+
+@contextmanager
+def _archive_blocks(
+    reader: SnapshotDownload,
+    archive: TransportArchive,
+    key: BinaryIO,
+    payload: ArchiveIntegrity,
+    buffer_size: int,
+    meter: _ReadProgress,
+    guard: CancellationCheck,
+) -> Iterator[Iterator[bytes]]:
+    with (
+        closing(_archive_chunks(reader, archive, received=meter.received)) as encrypted,
+        closing(
+            _decoded_tar(encrypted, key.fileno(), payload, buffer_size, guard)
+        ) as blocks,
+    ):
+        yield blocks
+
+
+def browse_archive(
+    reader: SnapshotDownload,
+    archive_id: ArchiveId,
+    *,
+    expected_identity: SnapshotIdentity,
+    trusted_keys: Iterable[Path | _PublicKey],
+    identity_file: Path,
+    progress: ProgressCallback | None = None,
+    cancelled: CancellationCheck | None = None,
+) -> ArchiveContents:
+    """Return a searchable listing only after the complete signed archive authenticates."""
+    guard = _cancel_guard(cancelled)
+    with _provider_failures(), _identity(identity_file) as key:
+        original = os.fstat(key.fileno())
+        envelope, index, manifest = _authenticate_reader(
+            reader, expected_identity, trusted_keys, key, cancelled
+        )
+        archive = next(
+            (item for item in index.archives if item.archive_id == archive_id), None
+        )
+        if archive is None:
+            raise ObjectNotFound(
+                "The archive is absent from the authenticated snapshot."
+            )
+        payload = next(
+            info.payload
+            for component in manifest.components
+            for info in component.archives
+            if info.archive_id == archive_id
+        )
+        _required_objects(reader, envelope, index.identity, (archive,))
+        meter = _ReadProgress(index.identity, archive.ciphertext.size_bytes, progress)
+        with (
+            meter.track(),
+            _archive_blocks(
+                reader, archive, key, payload, DEFAULT_BUFFER_SIZE, meter, guard
+            ) as blocks,
+        ):
+            entries = _scan_tar(blocks, ExtractionBudget(), guard)
+            if not _same_version(original, os.fstat(key.fileno())):
+                raise IntegrityError("The recovery identity changed during browsing.")
+            guard()
+            meter.report(TransferState.VERIFIED)
+        return ArchiveContents(
+            index.identity,
+            archive.component_id,
+            archive_id,
+            _integrity(envelope.index).sha256,
+            meter.processed,
+            entries,
+        )
 
 
 def plan_recovery(
@@ -205,6 +358,7 @@ def plan_recovery(
     identity_file: Path,
     component_ids: Iterable[ComponentId] | None = None,
     group_ids: Iterable[ConsistencyGroupId] | None = None,
+    selections: Iterable[ArchiveSelection] | None = None,
     storage: StorageManager | None = None,
     cancelled: CancellationCheck | None = None,
 ) -> RecoveryPlan:
@@ -218,6 +372,7 @@ def plan_recovery(
             key,
             component_ids,
             group_ids,
+            selections,
             storage or StorageManager(),
             cancelled,
         )
@@ -233,7 +388,9 @@ def restore_snapshot(
     identity_file: Path,
     component_ids: Iterable[ComponentId] | None = None,
     group_ids: Iterable[ConsistencyGroupId] | None = None,
+    selections: Iterable[ArchiveSelection] | None = None,
     storage: StorageManager | None = None,
+    progress: ProgressCallback | None = None,
     cancelled: CancellationCheck | None = None,
 ) -> RecoveryResult:
     """Authenticate afresh, extract to isolated staging and publish a new tree."""
@@ -249,6 +406,7 @@ def restore_snapshot(
             key,
             component_ids,
             group_ids,
+            selections,
             manager,
             cancelled,
         )
@@ -264,11 +422,16 @@ def restore_snapshot(
             raise ResourceLimitExceeded(
                 "The restoration filesystem has no capacity above its reserve."
             )
-        with manager.job(
-            plan.destination,
-            layout=StagingLayout.EXTRACTION,
-            check_location=check_location,
-        ) as job:
+        meter = _ReadProgress(plan.identity, plan.estimated_ciphertext_bytes, progress)
+        allocated = 0
+        with (
+            meter.track(),
+            manager.job(
+                plan.destination,
+                layout=StagingLayout.EXTRACTION,
+                check_location=check_location,
+            ) as job,
+        ):
             job.path.mkdir(mode=0o700)
             with _open_directory(job.path) as root:
                 _clear_acl(root)
@@ -276,7 +439,8 @@ def restore_snapshot(
                 expected: dict[str, set[str]] = defaultdict(set)
                 trees: list[tuple[str, str, ExtractionTree]] = []
                 budget = ExtractionBudget()
-                for archive, payload in archives:
+                for planned in archives:
+                    archive = planned.transport
                     component, name = str(archive.component_id), str(archive.archive_id)
                     if component not in expected:
                         _private_subdirectory(root, component)
@@ -286,23 +450,34 @@ def restore_snapshot(
                         _private_subdirectory(component_fd, name)
                         with (
                             _directory(name, component_fd) as archive_fd,
-                            closing(_archive_chunks(reader, archive)) as encrypted,
-                            closing(
-                                _decoded_tar(
-                                    encrypted,
-                                    key.fileno(),
-                                    payload,
-                                    min(job.policy.buffer_size, DEFAULT_BUFFER_SIZE),
-                                    guard,
-                                )
+                            _archive_blocks(
+                                reader,
+                                archive,
+                                key,
+                                planned.payload,
+                                min(job.policy.buffer_size, DEFAULT_BUFFER_SIZE),
+                                meter,
+                                guard,
                             ) as blocks,
                         ):
                             tree = ExtractionTree(archive_fd, budget)
-                            tree.extract(blocks, archive_fd, job, guard)
+                            tree.extract(
+                                blocks,
+                                archive_fd,
+                                job,
+                                guard,
+                                included=frozenset(planned.preview.included_paths)
+                                if planned.preview
+                                else None,
+                                expected=planned.contents.entries
+                                if planned.contents
+                                else None,
+                            )
                             tree.prepare_directories(archive_fd, job, guard)
                     trees.append((component, name, tree))
 
                 def ready() -> None:
+                    nonlocal allocated
                     guard()
                     check_location(job.destination_fd, job.staging_fd, None)
                     if not _same_version(original, os.fstat(key.fileno())):
@@ -313,18 +488,20 @@ def restore_snapshot(
                         raise IntegrityError(
                             "The recovery output container was substituted."
                         )
+                    allocated = os.fstat(root).st_blocks * 512
                     for component, names in expected.items():
                         with _directory(component, root) as fd:
                             if set(os.listdir(fd)) != names:
                                 raise IntegrityError(
                                     "A recovery component container was substituted."
                                 )
+                            allocated += os.fstat(fd).st_blocks * 512
                     for component, name, tree in trees:
                         with (
                             _directory(component, root) as fd,
                             _directory(name, fd) as archive_fd,
                         ):
-                            tree.validate(archive_fd, guard)
+                            allocated += tree.validate(archive_fd, guard)
                     for component, name, tree in trees:
                         with (
                             _directory(component, root) as fd,
@@ -343,11 +520,14 @@ def restore_snapshot(
                     check_space(root, minimum=manager.policy.minimum_free_bytes)
                     guard()
 
+                meter.report(TransferState.VERIFIED)
                 job.publish(ready)
     return RecoveryResult(
         plan,
         tuple(archive.destination for archive in plan.archives),
         tuple(sorted({warning for _, _, tree in trees for warning in tree.warnings})),
+        meter.processed,
+        allocated,
     )
 
 
@@ -365,47 +545,85 @@ def _identity(path: Path) -> Iterator[BinaryIO]:
 type _LocationCheck = Callable[[int, int, int | None], None]
 
 
-def _prepare(
+def _authenticate_reader(
     reader: SnapshotDownload,
-    output: Path,
     identity: SnapshotIdentity,
     keys: Iterable[Path | _PublicKey],
     key: BinaryIO,
-    component_ids: Iterable[ComponentId] | None,
-    group_ids: Iterable[ConsistencyGroupId] | None,
-    storage: StorageManager,
     cancelled: CancellationCheck | None,
-) -> tuple[
-    RecoveryPlan, tuple[tuple[TransportArchive, ArchiveIntegrity], ...], _LocationCheck
-]:
+) -> tuple[SnapshotEnvelope, TransportIndex, SnapshotManifest]:
     if not isinstance(identity, SnapshotIdentity):
         raise IntegrityError("Supply an independently selected snapshot identity.")
-    guard = _cancel_guard(cancelled)
     envelope = reader.envelope
     index = _authenticate_envelope(envelope, identity, keys, cancelled)
-    if reader.index != index or index.signing_key_id is None:
+    if reader.index != index:
         raise IntegrityError(
             "The provider index differs from the authenticated envelope."
         )
     manifest = _decrypt_manifest_with_key(
-        envelope.encrypted_manifest, key.fileno(), guard
+        envelope.encrypted_manifest, key.fileno(), _cancel_guard(cancelled)
     )
     index.validate_against(manifest)
+    return envelope, index, manifest
 
+
+def _required_objects(
+    reader: SnapshotDownload,
+    envelope: SnapshotEnvelope,
+    identity: SnapshotIdentity,
+    archives: Iterable[TransportArchive],
+) -> tuple[ObjectSpec, ...]:
+    objects = [
+        ObjectSpec(metadata_object_id(identity, kind), _integrity(data))
+        for kind, data in (
+            (MetadataObject.INDEX, envelope.index),
+            (MetadataObject.SIGNATURE, envelope.signature),
+            (MetadataObject.MANIFEST, envelope.encrypted_manifest),
+        )
+    ]
+    objects.extend(
+        ObjectSpec(ObjectId(part.part_id), part.integrity)
+        for archive in archives
+        for part in archive.parts
+    )
+    reported = reader.objects
+    inventory = {item.object_id: item for item in reported}
+    if len(reported) != len(inventory) or any(
+        inventory.get(item.object_id) != item for item in objects
+    ):
+        raise IntegrityError(
+            "Provider objects differ from the required signed inventory."
+        )
+    return tuple(objects)
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedArchive:
+    transport: TransportArchive
+    payload: ArchiveIntegrity
+    contents: ArchiveContents | None = None
+    preview: ArchiveSelectionPreview | None = None
+
+
+def _component_scope(
+    manifest: SnapshotManifest,
+    requested: tuple[ComponentId, ...],
+    selected_groups: tuple[ConsistencyGroupId, ...],
+    *,
+    all_components: bool,
+) -> set[ComponentId]:
     groups = {
         group.group_id: group.component_ids for group in manifest.consistency_groups
     }
-    requested = tuple(component_ids) if component_ids is not None else ()
-    selected_groups = tuple(group_ids) if group_ids is not None else ()
     if any(group not in groups for group in selected_groups):
         raise ObjectNotFound(
             "A selected consistency group is absent from the snapshot."
         )
-    components = {item.component_id: item for item in manifest.components}
+    components = {item.component_id for item in manifest.components}
     selected = set(requested)
     for group in selected_groups:
         selected.update(groups[group])
-    if component_ids is None and group_ids is None:
+    if all_components:
         selected.update(components)
     if not selected or not selected.issubset(components):
         raise ObjectNotFound(
@@ -420,16 +638,102 @@ def _prepare(
             if dependency_id not in selected:
                 selected.add(dependency_id)
                 pending.append(dependency_id)
-    selected_order = tuple(item for item in components if item in selected)
+    return selected
+
+
+def _path_scope(
+    index: TransportIndex,
+    envelope: SnapshotEnvelope,
+    selections: Iterable[ArchiveSelection],
+    cancelled: CancellationCheck | None,
+) -> dict[ArchiveId, tuple[ArchiveContents, ArchiveSelectionPreview]]:
+    signed_digest = _integrity(envelope.index).sha256
+    known = {archive.archive_id: archive for archive in index.archives}
+    chosen: dict[ArchiveId, tuple[ArchiveContents, ArchiveSelectionPreview]] = {}
+    guard = _cancel_guard(cancelled)
+    for selection in selections:
+        guard()
+        contents = selection.contents
+        archive = known.get(contents.archive_id)
+        if (
+            archive is None
+            or contents.identity != index.identity
+            or contents.component_id != archive.component_id
+            or contents.signed_index_sha256 != signed_digest
+            or contents.ciphertext_bytes_processed != archive.ciphertext.size_bytes
+        ):
+            raise IntegrityError(
+                "The browsing results belong to a different authenticated archive."
+            )
+        if contents.archive_id in chosen:
+            raise IntegrityError(
+                "Combine paths for the same archive into one selection."
+            )
+        chosen[contents.archive_id] = (contents, _resolve(selection))
+    if not chosen:
+        raise ObjectNotFound("Select at least one authenticated archive and path.")
+    return chosen
+
+
+def _prepare(
+    reader: SnapshotDownload,
+    output: Path,
+    identity: SnapshotIdentity,
+    keys: Iterable[Path | _PublicKey],
+    key: BinaryIO,
+    component_ids: Iterable[ComponentId] | None,
+    group_ids: Iterable[ConsistencyGroupId] | None,
+    selections: Iterable[ArchiveSelection] | None,
+    storage: StorageManager,
+    cancelled: CancellationCheck | None,
+) -> tuple[RecoveryPlan, tuple[_PlannedArchive, ...], _LocationCheck]:
+    envelope, index, manifest = _authenticate_reader(
+        reader, identity, keys, key, cancelled
+    )
+    signing_key_id = index.signing_key_id
+    if signing_key_id is None:
+        raise IntegrityError("The authenticated snapshot has no signing key ID.")
+    requested = tuple(component_ids) if component_ids is not None else ()
+    selected_groups = tuple(group_ids) if group_ids is not None else ()
+    chosen = {}
+    if selections is not None:
+        if component_ids is not None or group_ids is not None:
+            raise IntegrityError(
+                "Choose file selections separately from component and consistency-group selections."
+            )
+        chosen = _path_scope(index, envelope, selections, cancelled)
+        selected = {
+            archive.component_id
+            for archive in index.archives
+            if archive.archive_id in chosen
+        }
+    else:
+        selected = _component_scope(
+            manifest,
+            requested,
+            selected_groups,
+            all_components=component_ids is None and group_ids is None,
+        )
+    selected_order = tuple(
+        item.component_id
+        for item in manifest.components
+        if item.component_id in selected
+    )
     payloads = {
         archive.archive_id: archive.payload
-        for item in selected_order
-        for archive in components[item].archives
+        for component in manifest.components
+        if component.component_id in selected
+        for archive in component.archives
     }
     archives = tuple(
-        (archive, payloads[archive.archive_id])
+        _PlannedArchive(
+            archive,
+            payloads[archive.archive_id],
+            *chosen.get(archive.archive_id, (None, None)),
+        )
         for archive in index.archives
         if archive.archive_id in payloads
+        and (not chosen or archive.archive_id in chosen)
     )
 
     destination = _absolute(output)
@@ -440,68 +744,67 @@ def _prepare(
     )
     planned = tuple(
         RecoveryArchive(
-            archive.component_id,
-            archive.archive_id,
-            destination / str(archive.component_id) / str(archive.archive_id),
-            archive.ciphertext.size_bytes,
-            payload.size_bytes,
-            tuple(ObjectId(part.part_id) for part in archive.parts),
+            item.transport.component_id,
+            item.transport.archive_id,
+            destination
+            / str(item.transport.component_id)
+            / str(item.transport.archive_id),
+            item.transport.ciphertext.size_bytes,
+            item.preview.selected_stored_bytes
+            if item.preview
+            else item.payload.size_bytes,
+            tuple(ObjectId(part.part_id) for part in item.transport.parts),
         )
-        for archive, payload in archives
+        for item in archives
     )
-    objects = [
-        ObjectSpec(metadata_object_id(identity, kind), _integrity(data))
-        for kind, data in (
-            (MetadataObject.INDEX, envelope.index),
-            (MetadataObject.SIGNATURE, envelope.signature),
-            (MetadataObject.MANIFEST, envelope.encrypted_manifest),
-        )
-    ]
-    objects.extend(
-        ObjectSpec(ObjectId(part.part_id), part.integrity)
-        for archive, _ in archives
-        for part in archive.parts
+    objects = _required_objects(
+        reader, envelope, identity, (item.transport for item in archives)
     )
-    reported = reader.objects
-    inventory = {item.object_id: item for item in reported}
-    if len(reported) != len(inventory) or any(
-        inventory.get(item.object_id) != item for item in objects
-    ):
-        raise IntegrityError(
-            "Provider objects differ from the required signed inventory."
-        )
-    warnings = [
-        "Version 1 estimates use the protected TAR byte counts. Sparse logical sizes and filesystem allocation may differ."
-    ]
+    previews = tuple(item.preview for item in archives if item.preview is not None)
+    if previews:
+        warnings = [
+            "Selected archives require a full ciphertext read. The extraction estimate counts stored file data once per inode before filesystem overhead.",
+            "File selection preserves paths and hard-link dependencies. Use component or group selection for application dependencies.",
+        ]
+        if any(item.contains_symlinks for item in previews):
+            warnings.append(
+                "Symbolic links are preserved as links and may be dangling if their targets are unselected."
+            )
+    else:
+        warnings = [
+            "Version 1 estimates use the protected TAR byte counts. Sparse logical sizes and filesystem allocation may differ."
+        ]
     if any(
-        selected.intersection(members) and not selected.issuperset(members)
-        for members in groups.values()
+        selected.intersection(group.component_ids)
+        and not selected.issuperset(group.component_ids)
+        for group in manifest.consistency_groups
     ):
         warnings.append("The selection includes only part of a consistency group.")
+    estimated = sum(archive.estimated_extraction_bytes for archive in planned)
     if (
         available is not None
         and reserve is not None
-        and sum(archive.estimated_extraction_bytes for archive in planned)
-        > max(0, available - reserve)
+        and estimated > max(0, available - reserve)
     ):
         warnings.append(
             "The extraction estimate exceeds available bytes above the reserve."
         )
     limit = storage.policy.maximum_staging_bytes
-    if (
-        limit is not None
-        and sum(archive.estimated_extraction_bytes for archive in planned) > limit
-    ):
+    if limit is not None and estimated > limit:
         warnings.append("The extraction estimate exceeds the configured staging limit.")
     plan = RecoveryPlan(
         identity,
-        index.signing_key_id,
+        signing_key_id,
         requested,
         selected_groups,
         selected_order,
-        tuple(item for item in manifest.dependencies if item.component_id in selected),
+        tuple(
+            item
+            for item in manifest.dependencies
+            if not previews and item.component_id in selected
+        ),
         planned,
-        tuple(objects),
+        objects,
         destination,
         staging,
         existing,
@@ -510,6 +813,7 @@ def _prepare(
         limit,
         issues,
         tuple(warnings),
+        previews,
     )
     return plan, archives, check_location
 

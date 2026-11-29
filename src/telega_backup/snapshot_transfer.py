@@ -172,14 +172,18 @@ def _recover_snapshot(
 
 
 def _archive_chunks(
-    reader: SnapshotDownload, archive: TransportArchive
+    reader: SnapshotDownload,
+    archive: TransportArchive,
+    *,
+    received: Callable[[ObjectId, int], None] | None = None,
 ) -> Generator[bytes, None, None]:
     digest = hashlib.sha256()
     size = 0
     for part in archive.parts:
         part_digest = hashlib.sha256()
         part_size = 0
-        with reader.download_object(ObjectId(part.part_id)) as chunks:
+        object_id = ObjectId(part.part_id)
+        with reader.download_object(object_id) as chunks:
             for chunk in chunks:
                 if type(chunk) is not bytes or not chunk:
                     raise IntegrityError(
@@ -195,6 +199,8 @@ def _archive_chunks(
                     )
                 digest.update(chunk)
                 part_digest.update(chunk)
+                if received is not None:
+                    received(object_id, len(chunk))
                 yield chunk
         if (
             part_size != part.integrity.size_bytes

@@ -340,9 +340,9 @@ def test_substituted_entries_do_not_touch_external_data(
     snapshot = _signed_tar(tmp_path, capture, _tar(*members))
     write_member = safe_tar.ExtractionTree._member
 
-    def substitute(self, member, pax, stream, root, job, cancelled):
-        write_member(self, member, pax, stream, root, job, cancelled)
-        if member.name == "entry":
+    def substitute(self, member, stream, root, job, cancelled):
+        write_member(self, member, stream, root, job, cancelled)
+        if member.entry.path == "entry":
             os.rename("entry", "displaced", src_dir_fd=root, dst_dir_fd=root)
             if replacement == "directory":
                 os.symlink(external, "entry", dir_fd=root)

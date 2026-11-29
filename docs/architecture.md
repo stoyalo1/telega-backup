@@ -85,6 +85,50 @@ The parser admits regular files, directories, contained relative symlinks, and h
 
 Recovery assumes a trusted unprivileged account and filesystem. If an interruption leaves a finalized directory inaccessible to the recovery user before publication, inspection can refuse cleanup and preserve the private job. Service activation, in-place restoration and database replay remain deferred.
 
+## Browsing and selective recovery
+
+`browse_archive` reads a signed version 1 archive through any `SnapshotDownload` reader. Supply an independently selected snapshot identity, trusted Minisign keys and an owner-only age identity file. The in-memory `ArchiveContents` becomes available after the complete encrypted stream and every TAR entry pass verification. It exposes direct directory children, entry types, relative paths, sizes, modes and timestamps. Search matches Unicode filenames or relative paths with case folding by default. A future dashboard can keep these results in an authorized recovery session and accept literal paths from the operator. Treat listings and previews as sensitive, including their JSON representations. Keep them out of public output and persistent logs.
+
+```python
+from telega_backup.archive_selection import ArchiveSelection
+from telega_backup.recovery import browse_archive, plan_recovery, restore_snapshot
+
+options = dict(
+    expected_identity=expected_snapshot,
+    trusted_keys=independent_verification_keys,
+    identity_file=recovery_identity_file,
+)
+
+with provider.open_snapshot(
+    expected_snapshot, trusted_keys=independent_verification_keys
+) as reader:
+    contents = browse_archive(reader, archive_id, **options)
+    matches = list(contents.search("config/", by="path"))
+    selections = (ArchiveSelection(contents, ("config", "notes.txt")),)
+    preview = plan_recovery(reader, new_destination, selections=selections, **options)
+    print(preview.to_text())  # Use preview.to_json() for structured output.
+
+# After reviewing the preview, reopen the reader for the restore.
+with provider.open_snapshot(
+    expected_snapshot, trusted_keys=independent_verification_keys
+) as reader:
+    restored = restore_snapshot(
+        reader,
+        new_destination,
+        selections=selections,
+        progress=show_progress,
+        **options,
+    )
+```
+
+Combine any number of file and recursive directory paths from one archive in a selection. To recover paths from another archive, add a selection made from its own browse result. Recovery keeps parent directories and relative paths within each `<component-id>/<archive-id>/` tree. Hard links also bring in their earlier canonical regular file at its original relative path. Symbolic links are preserved without following them and may be dangling when targets are excluded. Use component or consistency-group recovery when application dependencies need to be restored together. Choose a new destination outside the protected source and provider trees on the staging filesystem.
+
+Each browse and restore reads the full ciphertext of every relevant archive, including the tail after an early match. Restore reauthenticates and checks every TAR member against the listing while staging only selected data and its dependencies. Archives outside the selection require no payload download. Preview estimates include signed envelope and archive bytes for transfer, stored file data for selected extraction, and separate logical file sizes including sparse holes. Filesystem blocks and metadata add to the extraction estimate. Progress reports actual archive body bytes processed and completion after publication. The result includes allocated blocks for the recovered tree. Providers can separately use cache and transfer space according to their configured limits.
+
+Version 1 uses a sequential compressed and encrypted stream. A fresh browse followed by a restore therefore requires two full reads of the relevant archive. Future formats could store independently compressed and authenticated blocks or smaller archives, with an encrypted member index and signed references. This would allow authenticating selected ranges without revealing filenames in transport metadata. Existing version 1 archives retain their current recovery procedure.
+
+The extractor applies archived directory modes before publication. If a late interruption or publication failure leaves a private job with an inaccessible directory, cleanup can refuse the job and preserve its marker. Inspect it with the originating recovery account under the managed staging procedure. Keep existing ownership and mount checks in effect during review.
+
 ## M01 archive engine review
 
 The verified scope is local file recovery from a signed snapshot. The Python API supports complete snapshot verification, selective archive reassembly, portable export and import, and recovery of all or selected verified TARs. Independent recovery uses Minisign, jq, age, Zstandard and GNU TAR. Recovery of application configuration, user files and database dump fixtures was tested after removing the synthetic source state. Database replay, application startup and service coordination are outside this verification.

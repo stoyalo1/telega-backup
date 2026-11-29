@@ -5,9 +5,10 @@ import os
 import re
 import stat
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import BinaryIO
 
 from .archive import _check_cancelled
@@ -54,10 +55,18 @@ class _TarInput:
     def __init__(self, blocks: Iterator[bytes]) -> None:
         self.blocks = blocks
         self.pending = memoryview(b"")
+        self.offset = 0
 
     def read(self, size: int) -> bytes:
         data = bytearray()
-        while len(data) < size:
+        self._consume(size, data)
+        return bytes(data)
+
+    def skip(self, size: int) -> None:
+        self._consume(size, None)
+
+    def _consume(self, size: int, data: bytearray | None) -> None:
+        while size:
             if not self.pending:
                 block = next(self.blocks, None)
                 if block is None:
@@ -65,10 +74,12 @@ class _TarInput:
                         "The TAR ended before the expected record length."
                     )
                 self.pending = memoryview(block)
-            take = min(size - len(data), len(self.pending))
-            data.extend(self.pending[:take])
+            take = min(size, len(self.pending))
+            if data is not None:
+                data.extend(self.pending[:take])
             self.pending = self.pending[take:]
-        return bytes(data)
+            self.offset += take
+            size -= take
 
     def padding(self, size: int) -> None:
         if self.read(-size % _BLOCK).strip(b"\0"):
@@ -197,6 +208,55 @@ class _Attributes:
     xattrs: tuple[tuple[bytes, bytes], ...]
 
 
+class ArchiveEntryKind(StrEnum):
+    FILE = "file"
+    DIRECTORY = "directory"
+    SYMLINK = "symlink"
+    HARDLINK = "hardlink"
+
+
+_KINDS = {
+    tarfile.REGTYPE: ArchiveEntryKind.FILE,
+    tarfile.AREGTYPE: ArchiveEntryKind.FILE,
+    tarfile.DIRTYPE: ArchiveEntryKind.DIRECTORY,
+    tarfile.SYMTYPE: ArchiveEntryKind.SYMLINK,
+    tarfile.LNKTYPE: ArchiveEntryKind.HARDLINK,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveEntry:
+    """A validated TAR member in the authenticated archive's original order."""
+
+    path: str
+    kind: ArchiveEntryKind
+    logical_bytes: int
+    stored_bytes: int
+    mode: int
+    mtime_ns: int
+    link_target: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "path": self.path,
+            "kind": self.kind.value,
+            "logical_bytes": self.logical_bytes,
+            "stored_bytes": self.stored_bytes,
+            "mode": self.mode,
+            "mtime_ns": self.mtime_ns,
+            "link_target": self.link_target,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _TarMember:
+    entry: ArchiveEntry
+    path: tuple[str, ...]
+    attrs: _Attributes
+    ranges: tuple[tuple[int, int], ...]
+    record_bytes: int
+
+
 @dataclass(slots=True)
 class _Entry:
     inode: tuple[int, int]
@@ -210,13 +270,160 @@ class _Entry:
 class ExtractionBudget:
     remaining: int = _MAX_METADATA_BYTES
 
-    def add(self, path: tuple[str, ...], attrs: _Attributes) -> None:
+    def add(
+        self, path: tuple[str, ...], attrs: _Attributes, link: str | None = None
+    ) -> None:
+        self.remaining -= 4 * len(link or "")
         self.remaining -= 768 + sum(96 + 4 * len(part) for part in path)
         self.remaining -= sum(
             160 + len(key) + len(value) for key, value in attrs.xattrs
         )
         if self.remaining < 0:
             raise StorageLimitExceeded("The extraction metadata budget was exceeded.")
+
+
+def _attributes(
+    member: tarfile.TarInfo, pax: dict[bytes, bytes], warnings: set[str]
+) -> _Attributes:
+    if not 0 <= member.mode <= 0o7777:
+        raise ArchiveError("A TAR member has an invalid permission mode.")
+    uid = _number(pax[b"uid"]) if b"uid" in pax else member.uid
+    gid = _number(pax[b"gid"]) if b"gid" in pax else member.gid
+    if (uid, gid) != (os.geteuid(), os.getegid()):
+        warnings.add("Foreign ownership was mapped to the recovery account.")
+    if member.mode & 0o7000:
+        warnings.add("Privileged mode bits were skipped.")
+    xattrs = []
+    for name, value in pax.items():
+        if name.startswith(b"SCHILY.xattr.user."):
+            key = name.removeprefix(b"SCHILY.xattr.")
+            if not 5 < len(key) <= 255 or len(value) > 65536:
+                raise ArchiveError(
+                    "A user extended attribute exceeds its permitted size."
+                )
+            xattrs.append((key, value))
+        elif name not in _PAX_FIELDS and name not in _SPARSE_KEYS:
+            warnings.add("Unsupported PAX metadata was skipped.")
+    return _Attributes(member.mode & 0o777, _mtime(member, pax), tuple(xattrs))
+
+
+def _parse_member(
+    header: tarfile.TarInfo,
+    pax: dict[bytes, bytes],
+    stream: _TarInput,
+    seen: dict[tuple[str, ...], ArchiveEntry],
+    warnings: set[str],
+) -> _TarMember:
+    kind = _KINDS.get(header.type)
+    if kind is None:
+        raise ArchiveError("A TAR member uses an unsupported or dangerous entry type.")
+    sparse = {name for name in pax if name.startswith(b"GNU.sparse.")}
+    if b"SCHILY.realsize" in pax or (
+        sparse
+        and (
+            sparse != _SPARSE_KEYS
+            or pax[b"GNU.sparse.major"] != b"1"
+            or pax[b"GNU.sparse.minor"] != b"0"
+            or kind is not ArchiveEntryKind.FILE
+        )
+    ):
+        raise ArchiveError("Unsupported TAR sparse format.")
+    name = os.fsdecode(
+        pax.get(b"GNU.sparse.name", pax.get(b"path", os.fsencode(header.name)))
+    )
+    raw_size = _number(pax[b"size"]) if b"size" in pax else header.size
+    if not 0 <= raw_size < 2**63 or (kind is not ArchiveEntryKind.FILE and raw_size):
+        raise ArchiveError("A TAR member has an invalid data size.")
+    directory = kind is ArchiveEntryKind.DIRECTORY
+    path = (
+        ()
+        if directory and name in (".", "./")
+        else _parts(name[:-1] if directory and name.endswith("/") else name)
+    )
+    if path in seen:
+        raise ArchiveError("Duplicate or conflicting TAR member.")
+    if path[:-1]:
+        parent = seen.get(path[:-1])
+        if parent is None or parent.kind is not ArchiveEntryKind.DIRECTORY:
+            raise ArchiveError(
+                "A TAR parent must be an earlier directory in this archive."
+            )
+    attrs = _attributes(header, pax, warnings)
+    mode, mtime = attrs.mode, attrs.mtime_ns
+    link = None
+    ranges: tuple[tuple[int, int], ...] = ()
+    logical = 0
+    if kind is ArchiveEntryKind.FILE:
+        logical = _number(pax[b"GNU.sparse.realsize"]) if sparse else raw_size
+        ranges = _sparse_map(stream, raw_size, logical) if sparse else ((0, raw_size),)
+    elif kind in (ArchiveEntryKind.SYMLINK, ArchiveEntryKind.HARDLINK):
+        link = os.fsdecode(pax.get(b"linkpath", os.fsencode(header.linkname)))
+        if kind is ArchiveEntryKind.SYMLINK:
+            _parts(link.rstrip("/"))
+        else:
+            prior = seen.get(_parts(link))
+            if prior is None or prior.kind not in (
+                ArchiveEntryKind.FILE,
+                ArchiveEntryKind.HARDLINK,
+            ):
+                raise ArchiveError(
+                    "A hard link must reference an earlier regular file in this archive."
+                )
+            link = (
+                prior.link_target
+                if prior.kind is ArchiveEntryKind.HARDLINK
+                else prior.path
+            )
+            logical, mode, mtime = prior.logical_bytes, prior.mode, prior.mtime_ns
+    item = ArchiveEntry(
+        "/".join(path) or ".",
+        kind,
+        logical,
+        sum(length for _, length in ranges),
+        mode,
+        mtime,
+        link,
+    )
+    return _TarMember(item, path, attrs, ranges, raw_size)
+
+
+def _scan_tar(
+    blocks: Iterator[bytes],
+    budget: ExtractionBudget,
+    cancelled: CancellationCheck | None,
+    *,
+    consume: Callable[[_TarMember, _TarInput], None] | None = None,
+    warnings: set[str] | None = None,
+) -> tuple[ArchiveEntry, ...]:
+    """Validate every member and exhaust the decoder before returning a listing."""
+    stream = _TarInput(blocks)
+    seen: dict[tuple[str, ...], ArchiveEntry] = {}
+    if warnings is None:
+        warnings = set()
+    while True:
+        _check_cancelled(cancelled)
+        block = stream.read(_BLOCK)
+        if block == _ZERO:
+            stream.finish()
+            return tuple(seen.values())
+        header = _header(block)
+        pax: dict[bytes, bytes] = {}
+        if header.type == tarfile.XHDTYPE:
+            if not 0 < header.size <= _MAX_PAX_BYTES:
+                raise ArchiveError("A PAX header exceeds the metadata limit.")
+            pax = _pax(stream.read(header.size))
+            stream.padding(header.size)
+            header = _header(stream.read(_BLOCK))
+        member = _parse_member(header, pax, stream, seen, warnings)
+        budget.add(member.path, member.attrs, member.entry.link_target)
+        seen[member.path] = member.entry
+        data_end = stream.offset + member.entry.stored_bytes
+        if consume is not None:
+            consume(member, stream)
+        if stream.offset > data_end:
+            raise ArchiveError("A TAR member consumed data outside its record.")
+        stream.skip(data_end - stream.offset)
+        stream.padding(member.record_bytes)
 
 
 def _inode(state: os.stat_result) -> tuple[int, int]:
@@ -258,142 +465,90 @@ class ExtractionTree:
         root: int,
         job: StorageJob,
         cancelled: CancellationCheck | None,
+        *,
+        included: frozenset[str] | None = None,
+        expected: Sequence[ArchiveEntry] | None = None,
     ) -> None:
-        stream = _TarInput(blocks)
-        while True:
-            _check_cancelled(cancelled)
-            block = stream.read(_BLOCK)
-            if block == _ZERO:
-                stream.finish()
-                return
-            member = _header(block)
-            pax: dict[bytes, bytes] = {}
-            if member.type == tarfile.XHDTYPE:
-                if not 0 < member.size <= _MAX_PAX_BYTES:
-                    raise ArchiveError("A PAX header exceeds the metadata limit.")
-                pax = _pax(stream.read(member.size))
-                stream.padding(member.size)
-                member = _header(stream.read(_BLOCK))
-            self._member(member, pax, stream, root, job, cancelled)
+        sequence = iter(expected) if expected is not None else None
 
-    def _attrs(self, member: tarfile.TarInfo, pax: dict[bytes, bytes]) -> _Attributes:
-        if not 0 <= member.mode <= 0o7777:
-            raise ArchiveError("A TAR member has an invalid permission mode.")
-        uid = _number(pax[b"uid"]) if b"uid" in pax else member.uid
-        gid = _number(pax[b"gid"]) if b"gid" in pax else member.gid
-        if (uid, gid) != (os.geteuid(), os.getegid()):
-            self.warnings.add("Foreign ownership was mapped to the recovery account.")
-        if member.mode & 0o7000:
-            self.warnings.add("Privileged mode bits were skipped.")
-        xattrs = []
-        for name, value in pax.items():
-            if name.startswith(b"SCHILY.xattr.user."):
-                key = name.removeprefix(b"SCHILY.xattr.")
-                if not 5 < len(key) <= 255 or len(value) > 65536:
-                    raise ArchiveError(
-                        "A user extended attribute exceeds its permitted size."
-                    )
-                xattrs.append((key, value))
-            elif name not in _PAX_FIELDS and name not in _SPARSE_KEYS:
-                self.warnings.add("Unsupported PAX metadata was skipped.")
-        return _Attributes(member.mode & 0o777, _mtime(member, pax), tuple(xattrs))
+        def consume(member: _TarMember, stream: _TarInput) -> None:
+            if sequence is not None and member.entry != next(sequence, None):
+                raise ArchiveError(
+                    "The authenticated archive differs from the browsing results."
+                )
+            if included is None or member.entry.path in included:
+                self._member(member, stream, root, job, cancelled)
+
+        _scan_tar(
+            blocks, self._budget, cancelled, consume=consume, warnings=self.warnings
+        )
+        if sequence is not None and next(sequence, None) is not None:
+            raise ArchiveError(
+                "The authenticated archive differs from the browsing results."
+            )
 
     def _member(
         self,
-        member: tarfile.TarInfo,
-        pax: dict[bytes, bytes],
+        member: _TarMember,
         stream: _TarInput,
         root: int,
         job: StorageJob,
         cancelled: CancellationCheck | None,
     ) -> None:
-        kind = member.type
-        if kind not in (
-            tarfile.REGTYPE,
-            tarfile.AREGTYPE,
-            tarfile.DIRTYPE,
-            tarfile.SYMTYPE,
-            tarfile.LNKTYPE,
-        ):
-            raise ArchiveError(
-                "A TAR member uses an unsupported or dangerous entry type."
-            )
-        sparse = {name for name in pax if name.startswith(b"GNU.sparse.")}
-        if b"SCHILY.realsize" in pax or (
-            sparse
-            and (
-                sparse != _SPARSE_KEYS
-                or pax[b"GNU.sparse.major"] != b"1"
-                or pax[b"GNU.sparse.minor"] != b"0"
-                or kind not in (tarfile.REGTYPE, tarfile.AREGTYPE)
-            )
-        ):
-            raise ArchiveError("Unsupported TAR sparse format.")
-        name = os.fsdecode(
-            pax.get(b"GNU.sparse.name", pax.get(b"path", os.fsencode(member.name)))
-        )
-        raw_size = _number(pax[b"size"]) if b"size" in pax else member.size
-        regular = kind in (tarfile.REGTYPE, tarfile.AREGTYPE)
-        if raw_size < 0 or (not regular and raw_size):
-            raise ArchiveError("A TAR member has an invalid data size.")
-        path: tuple[str, ...]
-        if name in (".", "./") and kind == tarfile.DIRTYPE:
-            path = ()
-        else:
-            path = _parts(
-                name[:-1] if kind == tarfile.DIRTYPE and name.endswith("/") else name
-            )
-        attrs = self._attrs(member, pax)
-        self._budget.add(path, attrs)
+        path, attrs, item = member.path, member.attrs, member.entry
         if not path:
-            if self._entries[()].directory_metadata is not None:
-                raise ArchiveError("Duplicate root directory in the TAR.")
             self._entries[()].directory_metadata = attrs
             return
-        if path in self._entries:
-            raise ArchiveError("Duplicate or conflicting TAR member.")
-        link = os.fsdecode(pax.get(b"linkpath", os.fsencode(member.linkname)))
         job.preflight()
         with self._at_directory(root, path[:-1]) as parent:
             leaf = path[-1]
-            if kind == tarfile.DIRTYPE:
+            if item.kind is ArchiveEntryKind.DIRECTORY:
                 _private_subdirectory(parent, leaf)
                 entry = _Entry(
                     _inode(os.stat(leaf, dir_fd=parent, follow_symlinks=False)),
-                    kind,
+                    tarfile.DIRTYPE,
                     attrs,
                 )
-            elif kind == tarfile.SYMTYPE:
-                _parts(link.rstrip("/"))
-                os.symlink(link, leaf, dir_fd=parent)
-                if attrs.xattrs:
-                    self.warnings.add("Symbolic-link extended attributes were skipped.")
-                inode = os.open(leaf, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
-                try:
-                    entry = _Entry(_inode(os.fstat(inode)), kind)
-                    self._check_entry(inode, entry)
-                    if os.readlink("", dir_fd=inode) != link:
-                        raise ArchiveError("A staged symbolic link was substituted.")
-                    # The procfs magic link points to the held symlink inode itself.
-                    os.utime(_fd_path(inode), ns=(attrs.mtime_ns, attrs.mtime_ns))
-                finally:
-                    os.close(inode)
-            elif kind == tarfile.LNKTYPE:
-                entry = self._hardlink(root, _parts(link), parent, leaf)
+            elif item.kind is ArchiveEntryKind.SYMLINK:
+                if item.link_target is None:
+                    raise ArchiveError("A symbolic link has no validated target.")
+                entry = self._symlink(parent, leaf, item.link_target, attrs)
+            elif item.kind is ArchiveEntryKind.HARDLINK:
+                if item.link_target is None:
+                    raise ArchiveError("A hard link has no validated target.")
+                entry = self._hardlink(root, _parts(item.link_target), parent, leaf)
             else:
-                logical = _number(pax[b"GNU.sparse.realsize"]) if sparse else raw_size
-                ranges = (
-                    _sparse_map(stream, raw_size, logical)
-                    if sparse
-                    else ((0, raw_size),)
-                )
                 entry = self._file(
-                    parent, leaf, stream, ranges, logical, attrs, job, cancelled
+                    parent,
+                    leaf,
+                    stream,
+                    member.ranges,
+                    item.logical_bytes,
+                    attrs,
+                    job,
+                    cancelled,
                 )
             self._entries[path] = entry
             self._entries[path[:-1]].children += 1
-        stream.padding(raw_size)
         job.preflight()
+
+    def _symlink(
+        self, parent: int, name: str, target: str, attrs: _Attributes
+    ) -> _Entry:
+        os.symlink(target, name, dir_fd=parent)
+        if attrs.xattrs:
+            self.warnings.add("Symbolic-link extended attributes were skipped.")
+        inode = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            entry = _Entry(_inode(os.fstat(inode)), tarfile.SYMTYPE)
+            self._check_entry(inode, entry)
+            if os.readlink("", dir_fd=inode) != target:
+                raise ArchiveError("A staged symbolic link was substituted.")
+            # The procfs magic link points to the held symlink inode itself.
+            os.utime(_fd_path(inode), ns=(attrs.mtime_ns, attrs.mtime_ns))
+        finally:
+            os.close(inode)
+        return entry
 
     def _file(
         self,
@@ -473,7 +628,7 @@ class ExtractionTree:
         os.fchmod(fd, attrs.mode)
         os.fsync(fd)
 
-    def _check_entry(self, descriptor: int, expected: _Entry) -> None:
+    def _check_entry(self, descriptor: int, expected: _Entry) -> os.stat_result:
         state = os.fstat(descriptor)
         expected_type = {
             tarfile.REGTYPE: stat.S_IFREG,
@@ -490,6 +645,7 @@ class ExtractionTree:
             raise ArchiveError(
                 "An extracted entry was substituted or crossed a mount boundary."
             )
+        return state
 
     @contextmanager
     def _at_directory(self, root: int, path: tuple[str, ...]) -> Iterator[int]:
@@ -505,8 +661,10 @@ class ExtractionTree:
                 self._check_entry(root, entry)
             yield root
 
-    def validate(self, root: int, cancelled: CancellationCheck | None) -> None:
+    def validate(self, root: int, cancelled: CancellationCheck | None) -> int:
         """Check each expected entry and reject any unregistered directory children."""
+        allocated = 0
+        linked: set[tuple[int, int]] = set()
         for path, entry in self._entries.items():
             _check_cancelled(cancelled)
             if entry.kind == tarfile.DIRTYPE:
@@ -518,13 +676,19 @@ class ExtractionTree:
                         raise ArchiveError(
                             "An extraction directory contains an unexpected entry."
                         )
+                    allocated += os.fstat(node).st_blocks * 512
             else:
                 with self._at_directory(root, path[:-1]) as parent:
                     fd = os.open(path[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
                     try:
-                        self._check_entry(fd, entry)
+                        state = self._check_entry(fd, entry)
+                        if entry.inode not in linked:
+                            allocated += state.st_blocks * 512
+                            if entry.aliases > 1:
+                                linked.add(entry.inode)
                     finally:
                         os.close(fd)
+        return allocated
 
     def finish_directories(
         self, root: int, cancelled: CancellationCheck | None

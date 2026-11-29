@@ -75,3 +75,7 @@ The guarded outbox and two-bot workflow passed the moderate and full-part AMD64 
 ## M03-001 — Recovery planning and safe extraction
 
 Preview signed snapshots, selected components and consistency groups. Stream authenticated version 1 objects into a private extraction job and publish a new destination after the full pipeline and archive checks succeed. Preserve the verified TAR and independent Linux recovery procedures. [Recovery design](docs/architecture.md#recovery-planning-and-safe-extraction)
+
+## M03-002 — Authenticated file browsing and selective recovery
+
+Browse and search authenticated archive contents. Restore chosen files or directories and required hard-link targets to a new destination, with transfer and allocation estimates. Future improvements to selective transfer can use independently authenticated segments and an encrypted index. [Selective recovery design](docs/architecture.md#browsing-and-selective-recovery)
