@@ -15,12 +15,13 @@ from .manifests import SnapshotIdentity, TransportIndex
 from .rolling import UploadRejected
 from .rolling_journal import (
     RollingObject,
+    RollingObjectRecord,
     RollingObjectState,
     RollingPhase,
     _TransferJournal,
 )
 from .snapshot_transfer import _provider_failures
-from .storage import StorageManager, _directory, check_space
+from .storage import StorageManager, _directory, _fd_path, check_space
 from .storage_provider import (
     AlreadyExists,
     CancellationCheck,
@@ -189,6 +190,54 @@ class _TelegramRollingTarget:
         chunks: Callable[[], Iterator[bytes]],
         cancelled: CancellationCheck | None,
     ) -> CatalogObject:
+        return self._put(
+            item,
+            lambda: self._provider._api.send_document(item.spec, chunks, cancelled),
+        )
+
+    def put_staged(
+        self,
+        record: RollingObjectRecord,
+        payload: int,
+        chunks: Callable[[], Iterator[bytes]],
+        cancelled: CancellationCheck | None,
+    ) -> CatalogObject:
+        if self._provider._api.settings.upload_mode == "multipart":
+            return self.put(record.item, chunks, cancelled)
+        path = Path(os.readlink(_fd_path(payload)))
+        try:
+            registry, name, directory = path.relative_to("/staging").parts
+            job = UUID(name.removeprefix("job-"))
+        except ValueError:
+            raise UploadRejected(
+                "The Telegram outbox requires the managed staging layout."
+            ) from None
+        if (
+            registry != ".telega-staging"
+            or directory != "payload"
+            or name != f"job-{job}"
+            or job.version != 4
+        ):
+            raise UploadRejected(
+                "The Telegram outbox requires the managed staging layout."
+            )
+        # Read the same checked stream before handing the journal intent to the guard.
+        for _ in chunks():
+            pass
+        return self._put(
+            record.item,
+            lambda: self._provider._api.send_staged_document(
+                record.item.spec,
+                self.identity.snapshot_id,
+                job,
+                record.attempt,
+                cancelled,
+            ),
+        )
+
+    def _put(
+        self, item: RollingObject, send: Callable[[], tuple[int, TelegramFile]]
+    ) -> CatalogObject:
         if self._readback_of is not None:
             raise UploadRejected(
                 "Use the original upload session to send rolling documents."
@@ -205,9 +254,7 @@ class _TelegramRollingTarget:
             self._reserved_cache_bytes += size
         try:
             try:
-                message, file = self._provider._api.send_document(
-                    item.spec, chunks, cancelled
-                )
+                message, file = send()
             except (
                 TelegramRejected,
                 TelegramUnavailable,

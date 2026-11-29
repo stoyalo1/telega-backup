@@ -81,7 +81,7 @@ The project owner on GitHub is `Stoyalo1`.
 ## M02-003
 
 - A separately signed catalog supports pinned, explicit-reference and offline package discovery. A public-key configuration and independent checkpoint support recovery without the original application state. Catalog publication uses a single writer journal for crash and acknowledgement reconciliation. [Remote catalog](docs/remote-catalog.md)
-- Mocked Telegram tests verified generation changes, freshness checks and full and selective version 1 recovery. The non-root AMD64 runtime passed the offline catalog and recovery smoke. [Live verification](docs/remote-catalog.md#verification-still-required)
+- Mocked Telegram tests verified generation changes, freshness checks and full and selective version 1 recovery. The non-root AMD64 runtime passed the offline catalog and recovery smoke. [Live verification](docs/remote-catalog.md#live-verification)
 - Published. Hosted CI passed. [CI run](https://github.com/stoyalo1/telega-backup/actions/runs/46168887864)
 
 ## M02-004
@@ -101,6 +101,13 @@ The project owner on GitHub is `Stoyalo1`.
 
 - A read-only verifier bot received its own file reference in the private test channel. The optional TDLib reader then verified eight encrypted parts through a three-part application window, released each cache copy after durable verification, and supported signed catalog recovery from a fresh application and API cache. [Verifier design](docs/telegram-verification-design.md)
 - The protected-outbox experiment measured the HTTP spool reduction for equal-size small uploads. The deployment uses protected file-backed credentials and keeps multipart as the default. [Telegram storage](docs/telegram-storage.md)
+- Published. Both hosted Python jobs and the secret scan passed. [CI run #20](https://github.com/stoyalo1/telega-backup/actions/runs/46186395382)
+
+## M02-007
+
+- The Compose guard isolates local-path sends to checked ciphertext in a restricted outbox. The optional native verifier uses a separate bot, cache and state. Multipart remains the default. [Compose and Dockge deployment](docs/telegram-storage.md)
+- The AMD64 moderate live drill uploaded and released eight parts through a three-part buffer. A clean recovery app and fresh Bot API storage recovered both components and the selected component with all fixture digests matching. [Measured live evidence](docs/telegram-verification-design.md)
+- Native verification of a full-size part, live pin discovery and ARM64 remain pending. Retention and catalog rollover are specified for future work. [Retention and rollover](docs/remote-catalog.md#retention-and-rollover)
 
 ## Remaining verification tasks
 

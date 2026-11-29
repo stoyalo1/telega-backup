@@ -39,6 +39,7 @@ _DIAGNOSTIC_METHODS = frozenset(
         "getChat",
         "getChatMember",
         "sendDocument",
+        "sendStagedDocument",
         "getFile",
         "pinChatMessage",
         "logOut",
@@ -137,12 +138,17 @@ class TelegramAPISettings:
     timeout: float = 900
     maximum_attempts: int = 3
     maximum_retry_after: int = 60
+    upload_mode: str = "multipart"
     host: str = field(init=False, repr=False)
     port: int = field(init=False, repr=False)
     bot_id: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         host, port = _endpoint(self.endpoint)
+        if self.upload_mode not in ("multipart", "outbox"):
+            raise TelegramDestinationError(
+                "Select multipart or outbox Telegram uploads."
+            )
         token = (
             _TOKEN.fullmatch(self.bot_token)
             if isinstance(self.bot_token, str)
@@ -204,7 +210,13 @@ class TelegramAPISettings:
             raise TelegramDestinationError(
                 "Configure the local API endpoint, channel ID and bot credential."
             ) from None
-        return cls(endpoint, chat_id, bot_token, timeout=timeout)
+        return cls(
+            endpoint,
+            chat_id,
+            bot_token,
+            timeout=timeout,
+            upload_mode=environment.get("TELEGA_TELEGRAM_UPLOAD_MODE", "multipart"),
+        )
 
 
 def _setting_alias(environment: Mapping[str, str], name: str, alias: str) -> str | None:
@@ -418,31 +430,79 @@ class TelegramBotAPI:
             raise TelegramProtocolError(
                 "Invalid Telegram upload object identity or size."
             )
-        boundary = uuid4().hex
         suffix = "catalog" if catalog else "bin"
         name = f"{spec.object_id}.{suffix}"
-        start = (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n'
-            f"{self.settings.chat_id}\r\n"
-            f'--{boundary}\r\nContent-Disposition: form-data; name="disable_notification"\r\n\r\ntrue\r\n'
-            f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
-            "Content-Type: application/octet-stream\r\n\r\n"
+        result = self._send_multipart(name, spec.integrity.size_bytes, read, cancelled)
+        return self._document_ack(result, spec, name)
+
+    def send_staged_document(
+        self,
+        spec: ObjectSpec,
+        snapshot: UUID,
+        job: UUID,
+        attempt: UUID,
+        cancelled: CancellationCheck | None,
+    ) -> tuple[int, TelegramFile]:
+        """Address a journaled part at the guard using identifiers only."""
+        data = json.dumps(
+            {
+                "chat_id": self.settings.chat_id,
+                "snapshot": str(snapshot),
+                "job": str(job),
+                "attempt": str(attempt),
+                "object": str(spec.object_id),
+            }
         ).encode("ascii")
+        result = self._request(
+            "sendStagedDocument",
+            lambda: (data,),
+            "application/json",
+            len(data),
+            cancelled,
+            upload=True,
+        )
+        return self._document_ack(result, spec, f"{spec.object_id}.bin")
+
+    def _send_multipart(
+        self,
+        name: str,
+        size: int,
+        read: Callable[[], Iterable[bytes]],
+        cancelled: CancellationCheck | None,
+        *,
+        guard: bool = False,
+    ) -> object:
+        boundary = uuid4().hex
+        start = _document_preamble(boundary, self.settings.chat_id, name)
         end = f"\r\n--{boundary}--\r\n".encode("ascii")
 
         def body() -> Iterable[bytes]:
             yield start
-            yield from read()
+            if guard:
+                marker = f"--{boundary}".encode("ascii")
+                suffix = b""
+                for chunk in read():
+                    span = suffix + chunk
+                    if marker in span:
+                        raise TelegramProtocolError("Invalid document framing.")
+                    suffix = span[-len(marker) :]
+                    yield chunk
+            else:
+                yield from read()
             yield end
 
-        result = self._request(
+        return self._request(
             "sendDocument",
             body,
             f"multipart/form-data; boundary={boundary}",
-            len(start) + spec.integrity.size_bytes + len(end),
+            len(start) + size + len(end),
             cancelled,
             upload=True,
         )
+
+    def _document_ack(
+        self, result: object, spec: ObjectSpec, name: str
+    ) -> tuple[int, TelegramFile]:
         try:
             message = _object(result)
             self._check_chat(_object(message.get("chat")))
@@ -590,6 +650,16 @@ class TelegramBotAPI:
         finally:
             with suppress(OSError):
                 connection.close()
+
+
+def _document_preamble(boundary: str, chat_id: int, name: str) -> bytes:
+    return (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n'
+        f"{chat_id}\r\n"
+        f'--{boundary}\r\nContent-Disposition: form-data; name="disable_notification"\r\n\r\ntrue\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("ascii")
 
 
 def _reply(status: int, body: bytes, *, method: str | None = None) -> object:

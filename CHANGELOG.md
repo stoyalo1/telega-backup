@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.1 — M02-007
+
+- Isolate the raw Telegram Bot API behind a request guard and add optional ciphertext-only local-path uploads for managed rolling parts.
+- Add a Compose rolling profile for native TDLib verification with separate bot credentials, volume isolation and configurable limits.
+- Validate guarded rolling upload and signed catalog recovery with fresh application state and Bot API storage. Document retention constraints and catalog rollover.
+
 ## 0.0.1 — M02-004
 
 - Stream encrypted parts to local and Telegram targets through a bounded part window and configurable upload concurrency and rate.

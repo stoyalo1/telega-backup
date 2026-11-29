@@ -144,6 +144,7 @@ class TDLibTelegramVerifier:
         files_fd: int,
         credentials_fd: int,
         maximum_cache_bytes: int,
+        minimum_free_bytes: int | None = None,
     ) -> None:
         self.bot_id = settings.bot_id
         self.chat_id = settings.chat_id
@@ -154,6 +155,7 @@ class TDLibTelegramVerifier:
         self._fd = files_fd
         self._mount = _mount_id(files_fd)
         self._cache_limit = maximum_cache_bytes
+        self._minimum_free_bytes = minimum_free_bytes
         self._lock = Lock()
         self._pending: dict[ObjectId, tuple[int, str]] = {}
 
@@ -181,7 +183,7 @@ class TDLibTelegramVerifier:
                 raise ResourceLimitExceeded(
                     "The Telegram verifier cache budget is exhausted."
                 )
-            check_space(self._fd, allocation)
+            check_space(self._fd, allocation, minimum=self._minimum_free_bytes)
             # The Bot API maps its message number to the TDLib server ID this way.
             message_id = location.message_id << 20
             message = self._client.call(
@@ -330,15 +332,14 @@ def _authorize(
     state: Path,
     files: Path,
     cancelled: CancellationCheck | None,
+    application: tuple[int, str] | None,
 ) -> None:
-    api_id = _read_private_setting(credentials / "telegram-api-id", "API ID")
-    api_hash = _read_private_setting(credentials / "telegram-api-hash", "API hash")
-    if (
-        not re.fullmatch(r"[1-9][0-9]{0,9}", api_id)
-        or int(api_id) >= 2**31
-        or not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash)
-    ):
-        raise ProviderError("Invalid Telegram verifier application credentials.")
+    if application is None:
+        application = _application_credentials(
+            _read_private_setting(credentials / "telegram-api-id", "API ID"),
+            _read_private_setting(credentials / "telegram-api-hash", "API hash"),
+        )
+    api_id, api_hash = application
     end = time.monotonic() + 40
     while time.monotonic() < end:
         status = client.call("getAuthorizationState", cancelled).get("@type")
@@ -356,7 +357,7 @@ def _authorize(
                 use_chat_info_database=False,
                 use_message_database=False,
                 use_secret_chats=False,
-                api_id=int(api_id),
+                api_id=api_id,
                 api_hash=api_hash,
                 system_language_code="en",
                 device_model="Telega Backup verifier",
@@ -402,6 +403,16 @@ def _authorize(
         )
 
 
+def _application_credentials(api_id: str, api_hash: str) -> tuple[int, str]:
+    if (
+        not re.fullmatch(r"[1-9][0-9]{0,9}", api_id)
+        or int(api_id) >= 2**31
+        or not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash)
+    ):
+        raise ProviderError("Invalid Telegram verifier application credentials.")
+    return int(api_id), api_hash
+
+
 @contextmanager
 def tdlib_telegram_verifier(
     settings: TelegramAPISettings,
@@ -410,11 +421,17 @@ def tdlib_telegram_verifier(
     state: Path,
     files: Path,
     maximum_cache_bytes: int,
+    minimum_free_bytes: int | None = None,
     cancelled: CancellationCheck | None = None,
+    _application: tuple[int, str] | None = None,
 ) -> Iterator[TDLibTelegramVerifier]:
     """Open an empty verifier cache and a separate protected TDLib state directory."""
     if type(maximum_cache_bytes) is not int or maximum_cache_bytes <= 0:
         raise ResourceLimitExceeded("Set a positive Telegram verifier cache budget.")
+    if minimum_free_bytes is not None and (
+        type(minimum_free_bytes) is not int or minimum_free_bytes < 0
+    ):
+        raise ResourceLimitExceeded("Set a nonnegative Telegram verifier disk reserve.")
     if not _NATIVE_SESSION.acquire(blocking=False):
         raise ResourceLimitExceeded(
             "The process already has a native verification session."
@@ -453,6 +470,7 @@ def tdlib_telegram_verifier(
                     state.absolute(),
                     files.absolute(),
                     cancelled,
+                    _application,
                 )
                 yield TDLibTelegramVerifier(
                     client,
@@ -462,6 +480,7 @@ def tdlib_telegram_verifier(
                     files_fd,
                     credentials_fd,
                     maximum_cache_bytes,
+                    minimum_free_bytes,
                 )
             except BaseException as error:
                 try:

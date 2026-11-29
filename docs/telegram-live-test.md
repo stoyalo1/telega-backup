@@ -63,6 +63,14 @@ Review the successful small report and authorize the larger transfer separately.
   --api-timeout 3600 --phase-timeout 10800
 ```
 
+## Validate the guarded rolling deployment
+
+Use a separate approved verifier bot with read access to the same test channel and provision an owner-only verifier token file. Use the Compose rolling profile and guarded outbox settings. Generate two disposable components with 48 MiB and 4 KiB of allocated pseudorandom bytes, saving their sizes and SHA-256 digests. Set `TELEGA_ROLLING_PART_BYTES=8388608` and `TELEGA_ROLLING_MAX_PARTS=3`. This fixture needs about 250 MiB of Telegram payload traffic or less and 256 MiB of test disk capacity above the reserve. Check the Docker storage filesystem before starting. [Rolling deployment](telegram-storage.md#rolling-uploads)
+
+Require more than three successful outbox sends, distinct independent verification receipts, release of every verified part and zero retained native document files after capture. Publish the signed catalog without pinning. Stop the uploader after confirmed logout, then provision fresh API work, files and spool volumes. Give recovery only the independent recovery kit, expected fixture digests, a temporary age identity and fresh destinations. Compare all restored digests in both the full and selective cases. Sample the application, spool, API and verifier allocations together, counting the outbox alias and original part as one inode. [Recovery kit](remote-catalog.md#emergency-recovery-kit) [Measured evidence](telegram-verification-design.md#guarded-upload-path)
+
+Native verification of a full-size part and live pin discovery each require separate authorization. Allow the applicable edit-messages permission before attempting a pin.
+
 ## Reports and interruption
 
 The report is JSON in the protected report directory. It records phase timings, payload counts, verification and recovery results, sanitized failures, and sampled allocated-byte peaks for application staging, upload document cache, upload HTTP spool, verification cache and verification HTTP spool. Explicit API rejections include the method, HTTP status and an allowlisted description when available. Sampling occurs every 200 ms plus traversal overhead. Short-lived spool allocations can fall between samples. The reported upload and verification rates use phase wall time and archive ciphertext bytes.

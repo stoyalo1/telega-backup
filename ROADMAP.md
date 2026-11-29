@@ -70,4 +70,4 @@ Evaluate verifier-specific Telegram locators and a bounded independent readback 
 
 ## M02-007 — Final remote recovery validation
 
-Use the approved remote storage design to verify full and selective restores after loss of the original application state and prior API caches. Record integrity, freshness and resource results and remaining operational limits.
+The guarded local-path and two-bot Compose workflow passed a moderate live drill with full and selective restoration from fresh application and Bot API state. Native full-part, pin-based discovery and ARM64 verification remain pending. [Live evidence](docs/telegram-verification-design.md) [M06 retention and rollover plan](docs/remote-catalog.md#retention-and-rollover)

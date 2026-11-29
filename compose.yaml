@@ -6,6 +6,17 @@ x-telega-backup: &telega-backup
   pull_policy: never
   init: true
 
+x-telegram-settings: &telegram-settings
+  TELEGA_TELEGRAM_ENDPOINT: http://telegram-bot-api-internal:8081
+  TELEGA_TELEGRAM_TIMEOUT: ${TELEGA_TELEGRAM_TIMEOUT:-900}
+  TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  TELEGRAM_CHAT_ID_FILE: ${TELEGRAM_CHAT_ID_FILE:-}
+  TELEGA_TELEGRAM_CHAT_ID: ${TELEGA_TELEGRAM_CHAT_ID:-}
+  TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram-bot-token
+  TELEGA_TELEGRAM_SECRET_CONFLICT: "${TELEGRAM_BOT_TOKEN:+1}"
+  TELEGA_TELEGRAM_CACHE_DIR: /telegram/documents
+  TELEGA_TELEGRAM_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
+
 services:
   telega-backup:
     <<: *telega-backup
@@ -35,17 +46,91 @@ services:
         volume:
           subpath: documents
     secrets: [telegram-bot-token]
-    environment:
-      TELEGA_TELEGRAM_ENDPOINT: http://telegram-bot-api-internal:8081
-      TELEGA_TELEGRAM_TIMEOUT: ${TELEGA_TELEGRAM_TIMEOUT:-900}
-      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
-      TELEGRAM_CHAT_ID_FILE: ${TELEGRAM_CHAT_ID_FILE:-}
-      TELEGA_TELEGRAM_CHAT_ID: ${TELEGA_TELEGRAM_CHAT_ID:-}
-      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram-bot-token
-      TELEGA_TELEGRAM_SECRET_CONFLICT: "${TELEGRAM_BOT_TOKEN:+1}"
-      TELEGA_TELEGRAM_CACHE_DIR: /telegram/documents
-      TELEGA_TELEGRAM_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
+    environment: *telegram-settings
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777"]
+
+  telega-backup-rolling:
+    <<: *telega-backup
+    image: telega-verifier:local
+    build:
+      context: .
+      dockerfile: docker/telegram-verifier/Dockerfile
+    profiles: [telegram-rolling]
+    networks:
+      telegram-internal: {}
+      telegram-verifier-egress:
+        gw_priority: 1
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777"]
+    volumes:
+      - config:/config:ro
+      - data:/data:ro
+      - type: volume
+        source: telegram-transfer
+        target: /staging
+        volume:
+          subpath: staging
+      - type: volume
+        source: telegram-files
+        target: /telegram/documents
+        read_only: true
+        volume:
+          subpath: documents
+      - telegram-verifier-state:/verify-state
+      - telegram-verifier-files:/verify-files
+    secrets: [telegram-api-id, telegram-api-hash, telegram-bot-token, telegram-verifier-bot-token]
+    environment:
+      <<: *telegram-settings
+      TELEGRAM_VERIFIER_BOT_TOKEN_FILE: /run/secrets/telegram-verifier-bot-token
+      TELEGA_TELEGRAM_VERIFIER_CONFLICT: "${TELEGRAM_API_ID:+1}${TELEGRAM_API_HASH:+1}${TELEGRAM_VERIFIER_BOT_TOKEN:+1}"
+      TELEGA_TELEGRAM_UPLOAD_MODE: ${TELEGA_TELEGRAM_UPLOAD_MODE:-multipart}
+      TELEGA_ROLLING_PART_BYTES: ${TELEGA_ROLLING_PART_BYTES:-1900000000}
+      TELEGA_ROLLING_MAX_PARTS: ${TELEGA_ROLLING_MAX_PARTS:-3}
+      TELEGA_ROLLING_STAGING_BYTES: ${TELEGA_ROLLING_STAGING_BYTES:-}
+      TELEGA_VERIFIER_CACHE_BYTES: ${TELEGA_VERIFIER_CACHE_BYTES:-}
+      TELEGA_ROLLING_MINIMUM_FREE_BYTES: ${TELEGA_ROLLING_MINIMUM_FREE_BYTES:-}
+
+  telegram-transfer-init:
+    <<: *telega-backup
+    profiles: [telegram]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [python, -m, telega_backup.telegram_gateway]
+    command: [--prepare]
+    volumes: [telegram-transfer:/staging]
+
+  telegram-gateway:
+    <<: *telega-backup
+    profiles: [telegram]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none
+    depends_on:
+      telegram-bot-api:
+        condition: service_started
+    entrypoint: [python, -m, telega_backup.telegram_gateway]
+    command: []
+    networks:
+      telegram-internal:
+        aliases: [telegram-bot-api-internal]
+      telegram-backend: {}
+    secrets: [telegram-bot-token]
+    volumes:
+      - telegram-transfer:/staging
+      - config:/config:ro
+    environment:
+      <<: *telegram-settings
+      TELEGA_TELEGRAM_ENDPOINT: http://telegram-api-upstream:8081
+      TELEGA_TELEGRAM_ALLOW_PIN: ${TELEGA_TELEGRAM_ALLOW_PIN:-0}
 
   telegram-bot-api:
     profiles: [telegram]
@@ -59,15 +144,18 @@ services:
     security_opt: [no-new-privileges:true]
     logging:
       driver: none
+    depends_on:
+      telegram-transfer-init:
+        condition: service_completed_successfully
     networks:
-      telegram-internal:
-        aliases: [telegram-bot-api-internal]
+      telegram-backend:
+        aliases: [telegram-api-upstream]
       telegram-egress:
         gw_priority: 1
     secrets: [telegram-api-id, telegram-api-hash, telegram-bot-token]
     environment:
       TELEGA_TELEGRAM_SECRET_CONFLICT: "${TELEGRAM_API_ID:+1}${TELEGRAM_API_HASH:+1}${TELEGRAM_BOT_TOKEN:+1}"
-      TELEGRAM_BOT_API_BIND_HOST: telegram-bot-api-internal
+      TELEGRAM_BOT_API_BIND_HOST: telegram-api-upstream
       TELEGRAM_BOT_API_WORK_DIR: ${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
       TELEGRAM_BOT_API_FILES_DIR: ${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
       TELEGRAM_BOT_API_TEMP_DIR: ${TELEGRAM_BOT_API_TEMP_DIR:-/telegram/tmp}
@@ -75,11 +163,20 @@ services:
       - telegram-work:${TELEGRAM_BOT_API_WORK_DIR:-/telegram/work}
       - telegram-files:${TELEGRAM_BOT_API_FILES_DIR:-/telegram/files}
       - telegram-temp:${TELEGRAM_BOT_API_TEMP_DIR:-/telegram/tmp}
+      - type: volume
+        source: telegram-transfer
+        target: /telegram/outbox
+        read_only: true
+        volume:
+          subpath: outbox
 
 networks:
   telegram-internal:
     internal: true
   telegram-egress: {}
+  telegram-backend:
+    internal: true
+  telegram-verifier-egress: {}
 
 secrets:
   telegram-api-id:
@@ -88,6 +185,8 @@ secrets:
     file: ${TELEGRAM_API_HASH_FILE:-./.secrets/telegram-api-hash}
   telegram-bot-token:
     file: ${TELEGRAM_BOT_TOKEN_FILE:-./.secrets/telegram-bot-token}
+  telegram-verifier-bot-token:
+    file: ${TELEGRAM_VERIFIER_BOT_TOKEN_FILE:-./.secrets/telegram-verifier-bot-token}
 
 volumes:
   config:
@@ -102,3 +201,9 @@ volumes:
     name: ${TELEGRAM_BOT_API_FILES_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-files-v2}
   telegram-temp:
     name: ${TELEGRAM_BOT_API_TEMP_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-temp}
+  telegram-transfer:
+    name: ${COMPOSE_PROJECT_NAME}_telegram-transfer
+  telegram-verifier-state:
+    name: ${TELEGA_VERIFIER_STATE_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-verifier-state}
+  telegram-verifier-files:
+    name: ${TELEGA_VERIFIER_FILES_VOLUME:-${COMPOSE_PROJECT_NAME}_telegram-verifier-files}

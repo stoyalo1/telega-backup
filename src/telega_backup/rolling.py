@@ -563,7 +563,11 @@ def _upload(
         os.fsync(parent)
         journal.set_part(record)
         try:
-            receipt = target.put(item, read, cancelled)
+            send_staged = getattr(target, "put_staged", None)
+            if item.metadata is None and throttle._limit is None and send_staged:
+                receipt = send_staged(record, payload, read, cancelled)
+            else:
+                receipt = target.put(item, read, cancelled)
             if not fully_read or receipt.spec != item.spec:
                 raise TransferUncertain(
                     "The target acknowledgement does not match the upload."
