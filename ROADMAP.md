@@ -79,3 +79,7 @@ Preview signed snapshots, selected components and consistency groups. Stream aut
 ## M03-002 — Authenticated file browsing and selective recovery
 
 Browse and search authenticated archive contents. Restore chosen files or directories and required hard-link targets to a new destination, with transfer and allocation estimates. Future improvements to selective transfer can use independently authenticated segments and an encrypted index. [Selective recovery design](docs/architecture.md#browsing-and-selective-recovery)
+
+## M03-003 — Filesystem metadata and ownership recovery
+
+Restore approved ownership, ACLs and privileged Linux metadata through an isolated worker after authentication. Record platform limits and keep production activation and overwriting deferred. [Metadata restoration](docs/architecture.md#metadata-restoration)

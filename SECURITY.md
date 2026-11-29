@@ -6,11 +6,12 @@
 - `.env`, private key, secret and credential files must be ignored and excluded from publication.
 - Encryption keys must not be stored beside backups by default.
 - All source and documentation changes must be reviewed for personal or private infrastructure details.
-- Global dependency installation and root privileges are prohibited for this project task.
+- Keep host privileges and global dependencies out of development and recovery. Exercise privileged metadata only in the authorized isolated worker with the minimum Linux capabilities for the approved policy.
 - Use native age X25519 encryption and Minisign signatures for portable snapshots. Provision verification keys independently of snapshot storage and keep recovery identities on a trusted recovery machine.
 - Keep signing keys and registered application secrets outside selected sources. Reject selected secret aliases and hard links, and maintain an explicit inventory of protected files.
 - Stage with owner-only access and filesystem locks. Clean only marked, inactive temporary jobs with recognized entries on the staging mount. Preserve original data, unknown artifacts and completed snapshots.
 - Verify integrity before atomic publication. Surface an uncertain state and preserve the visible result when the final directory synchronization fails.
+- Keep privileged recovery opt-in. Start one isolated metadata worker for an explicitly approved signed index, recovery UID/GID and policy. Limit its mounts to dedicated staging and the local control socket. Keep archive keys, original data and destination paths outside the worker. Require complete archive authentication before metadata is applied, and verify required metadata before publication. [Metadata restoration](docs/architecture.md#metadata-restoration)
 - Restrict the dedicated Telegram bot to its approved private channel. Grant posting rights for upload. Manual catalog pinning is the default. Grant channel edit-messages permission only when the operator opts in to automatic pinning. Protect credentials, receipts and catalog locators. Keep the Bot API listener on a private bridge and omit credential-bearing requests and local paths from logs.
 - Keep the raw Bot API on its dedicated backend bridge and restrict local-path sends to the guarded encrypted outbox. Give the verifier a separate read-only bot role and separate TDLib state and file volumes. Use file-backed Docker secrets for read-only Compose services.
 - Treat Telegram acknowledgement, cache verification, independent retrieval and a tested restore as separate evidence. Inspect uncertain uploads before resubmitting. Keep independently recoverable copies and prohibit automatic remote deletion.

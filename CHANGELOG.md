@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.1 — M03-003
+
+- Preview and restore numeric ownership, POSIX ACLs and supported Linux extended metadata under an explicit policy. Record verified operations and omissions.
+- Apply authorized privileged metadata after authentication through a single-job worker with descriptor-relative validation and cleanup.
+
 ## 0.0.1 — M03-002
 
 - Browse and search fully authenticated version 1 archives through the recovery API.

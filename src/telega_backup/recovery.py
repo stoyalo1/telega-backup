@@ -1,12 +1,14 @@
 """Plan and publish extracted version 1 snapshots from authenticated providers."""
 
+from __future__ import annotations
+
 import json
 import os
 import stat
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO
 
@@ -20,6 +22,13 @@ from .archive_selection import (
 )
 from .encrypted_archive import _decoded_tar
 from .errors import ArchiveError, PublicationUncertain
+from .filesystem_metadata import (
+    MetadataError,
+    MetadataPolicy,
+    MetadataSummary,
+    filesystem_metadata_capabilities,
+    plan_entry,
+)
 from .local_storage import _require_outside_snapshots
 from .manifests import (
     ArchiveId,
@@ -32,13 +41,17 @@ from .manifests import (
     TransportArchive,
     TransportIndex,
 )
+from .metadata_worker import MetadataNode, MetadataReceipt, MetadataWorker, apply_local
 from .safe_tar import (
     METADATA_LIMITATIONS,
+    ArchiveEntryKind,
     ExtractionBudget,
     ExtractionTree,
     _clear_acl,
     _private_subdirectory,
     _scan_tar,
+    _TarInput,
+    _TarMember,
 )
 from .signatures import _PublicKey
 from .snapshot import _decrypt_manifest_with_key, _integrity
@@ -84,6 +97,11 @@ _PERMISSIONS = (
     "Write and search trusted staging and destination parent directories on the same Linux mount.",
     "Use an unprivileged recovery account and a filesystem supporting atomic no-overwrite rename.",
 )
+_POLICY_LIMITATIONS = (
+    "Unsupported xattr namespaces and inode features are recorded separately from applied metadata.",
+    "SELinux requires an active compatible destination policy. File capabilities require Linux version 2 encoding.",
+    *METADATA_LIMITATIONS[-2:],
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +143,8 @@ class RecoveryPlan:
     issues: tuple[str, ...]
     warnings: tuple[str, ...]
     archive_selections: tuple[ArchiveSelectionPreview, ...] = ()
+    signed_index_sha256: str = ""
+    metadata_preview: MetadataPreview | None = None
 
     @property
     def estimated_download_bytes(self) -> int:
@@ -151,6 +171,7 @@ class RecoveryPlan:
             "plan_version": 1,
             "snapshot": self.identity.to_dict(),
             "signing_key_id": self.signing_key_id,
+            "signed_index_sha256": self.signed_index_sha256,
             "requested_component_ids": [
                 str(item) for item in self.requested_component_ids
             ],
@@ -174,7 +195,10 @@ class RecoveryPlan:
             "reserve_bytes": self.reserve_bytes,
             "staging_limit_bytes": self.staging_limit_bytes,
             "required_permissions": _PERMISSIONS,
-            "unsupported_metadata_or_features": METADATA_LIMITATIONS,
+            "unsupported_metadata_or_features": self.metadata_limitations,
+            "metadata": self.metadata_preview.to_dict()
+            if self.metadata_preview
+            else None,
             "issues": self.issues,
             "warnings": self.warnings,
         }
@@ -227,10 +251,48 @@ class RecoveryPlan:
             for item in self.required_objects
         )
         lines.extend(f"Required permission — {item}" for item in _PERMISSIONS)
-        lines.extend(f"Metadata limit — {item}" for item in METADATA_LIMITATIONS)
+        lines.extend(f"Metadata limit — {item}" for item in self.metadata_limitations)
+        if self.metadata_preview:
+            lines.extend(self.metadata_preview.to_lines())
         lines.extend(f"Warning — {item}" for item in self.warnings)
         lines.extend(f"Blocked — {issue}" for issue in self.issues)
         return "\n".join(lines)
+
+    @property
+    def metadata_limitations(self) -> tuple[str, ...]:
+        return _POLICY_LIMITATIONS if self.metadata_preview else METADATA_LIMITATIONS
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataPreview:
+    ownership: str
+    worker_required: bool
+    summary: MetadataSummary
+    filesystem: dict[str, str | bool]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ownership_mode": self.ownership,
+            "worker_required": self.worker_required,
+            "destination_detection": self.filesystem,
+            **self.summary.to_dict(),
+        }
+
+    def to_lines(self) -> Iterator[str]:
+        yield f"Metadata ownership mode {self.ownership}"
+        if self.worker_required:
+            yield "Required permission — Independently authorize the metadata worker for this signed index and policy."
+        for title, counts in (
+            ("Planned metadata", self.summary.planned),
+            ("Metadata omitted by policy", self.summary.omitted),
+            ("Unsupported metadata", self.summary.unsupported),
+        ):
+            for feature, count in sorted(counts.items()):
+                yield f"{title} — {feature} ({count})"
+        for uid, gid, target_uid, target_gid in sorted(self.summary.owners):
+            yield f"Numeric owner {uid}/{gid} → {target_uid}/{target_gid}"
+        for name, detected in sorted(self.filesystem.items()):
+            yield f"Destination detection — {name} {detected}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +302,7 @@ class RecoveryResult:
     metadata_warnings: tuple[str, ...]
     ciphertext_bytes_processed: int = 0
     allocated_tree_bytes: int = 0
+    metadata: MetadataReceipt | None = None
 
 
 @dataclass(slots=True)
@@ -359,12 +422,14 @@ def plan_recovery(
     component_ids: Iterable[ComponentId] | None = None,
     group_ids: Iterable[ConsistencyGroupId] | None = None,
     selections: Iterable[ArchiveSelection] | None = None,
+    metadata_policy: MetadataPolicy | None = None,
     storage: StorageManager | None = None,
     cancelled: CancellationCheck | None = None,
 ) -> RecoveryPlan:
     """Authenticate protected metadata and preview extraction without touching its destination."""
     with _provider_failures(), _identity(identity_file) as key:
-        plan, _, _ = _prepare(
+        original = os.fstat(key.fileno())
+        plan, archives, _ = _prepare(
             reader,
             output,
             expected_identity,
@@ -376,7 +441,59 @@ def plan_recovery(
             storage or StorageManager(),
             cancelled,
         )
-        return plan
+        if metadata_policy is None:
+            return plan
+        preview = _preview_metadata(
+            reader, plan, archives, key, metadata_policy, cancelled
+        )
+        if not _same_version(original, os.fstat(key.fileno())):
+            raise IntegrityError("The recovery identity changed during planning.")
+        return replace(plan, metadata_preview=preview)
+
+
+def _preview_metadata(
+    reader: SnapshotDownload,
+    plan: RecoveryPlan,
+    archives: tuple[_PlannedArchive, ...],
+    key: BinaryIO,
+    policy: MetadataPolicy,
+    cancelled: CancellationCheck | None,
+) -> MetadataPreview:
+    guard = _cancel_guard(cancelled)
+    budget = ExtractionBudget()
+    summary = MetadataSummary()
+    current = os.geteuid(), os.getegid()
+    meter = _ReadProgress(plan.identity, plan.estimated_ciphertext_bytes, None)
+    for item in archives:
+        included = frozenset(item.preview.included_paths) if item.preview else None
+        expected = iter(item.contents.entries) if item.contents else None
+
+        def collect(member: _TarMember, _: _TarInput) -> None:
+            entry = member.entry
+            if expected is not None and next(expected, None) != entry:
+                raise IntegrityError("The archive differs from the browsing results.")
+            if entry.kind is not ArchiveEntryKind.HARDLINK and (
+                included is None or entry.path in included
+            ):
+                summary.add(
+                    member.attrs,
+                    plan_entry(member.attrs, entry.kind.value, policy, current),
+                )
+
+        with _archive_blocks(
+            reader, item.transport, key, item.payload, DEFAULT_BUFFER_SIZE, meter, guard
+        ) as blocks:
+            _scan_tar(blocks, budget, guard, consume=collect)
+        if expected is not None and next(expected, None) is not None:
+            raise IntegrityError("The archive differs from the browsing results.")
+    guard()
+    filesystem: dict[str, str | bool] = {}
+    if not plan.issues:
+        with _directory(plan.staging_directory) as directory:
+            filesystem = filesystem_metadata_capabilities(directory)
+    return MetadataPreview(
+        policy.ownership.value, policy.requires_worker, summary, filesystem
+    )
 
 
 def restore_snapshot(
@@ -389,11 +506,23 @@ def restore_snapshot(
     component_ids: Iterable[ComponentId] | None = None,
     group_ids: Iterable[ConsistencyGroupId] | None = None,
     selections: Iterable[ArchiveSelection] | None = None,
+    metadata_policy: MetadataPolicy | None = None,
+    metadata_worker: MetadataWorker | None = None,
     storage: StorageManager | None = None,
     progress: ProgressCallback | None = None,
     cancelled: CancellationCheck | None = None,
 ) -> RecoveryResult:
     """Authenticate afresh, extract to isolated staging and publish a new tree."""
+    if metadata_worker is not None and metadata_policy is None:
+        raise MetadataError("An explicit metadata policy is required for the worker.")
+    if (
+        metadata_policy is not None
+        and metadata_policy.requires_worker
+        and metadata_worker is None
+    ):
+        raise MetadataError(
+            "This policy requires an independently authorized metadata worker."
+        )
     manager = storage or StorageManager()
     guard = _cancel_guard(cancelled)
     with _provider_failures(), _identity(identity_file) as key:
@@ -424,6 +553,7 @@ def restore_snapshot(
             )
         meter = _ReadProgress(plan.identity, plan.estimated_ciphertext_bytes, progress)
         allocated = 0
+        metadata_receipt: MetadataReceipt | None = None
         with (
             meter.track(),
             manager.job(
@@ -460,7 +590,11 @@ def restore_snapshot(
                                 guard,
                             ) as blocks,
                         ):
-                            tree = ExtractionTree(archive_fd, budget)
+                            tree = ExtractionTree(
+                                archive_fd,
+                                budget,
+                                defer_metadata=metadata_policy is not None,
+                            )
                             tree.extract(
                                 blocks,
                                 archive_fd,
@@ -473,11 +607,12 @@ def restore_snapshot(
                                 if planned.contents
                                 else None,
                             )
-                            tree.prepare_directories(archive_fd, job, guard)
+                            if metadata_policy is None:
+                                tree.prepare_directories(archive_fd, job, guard)
                     trees.append((component, name, tree))
 
                 def ready() -> None:
-                    nonlocal allocated
+                    nonlocal allocated, metadata_receipt, plan
                     guard()
                     check_location(job.destination_fd, job.staging_fd, None)
                     if not _same_version(original, os.fstat(key.fileno())):
@@ -489,6 +624,11 @@ def restore_snapshot(
                             "The recovery output container was substituted."
                         )
                     allocated = os.fstat(root).st_blocks * 512
+                    nodes = (
+                        [MetadataNode.directory((), root)]
+                        if metadata_policy is not None
+                        else []
+                    )
                     for component, names in expected.items():
                         with _directory(component, root) as fd:
                             if set(os.listdir(fd)) != names:
@@ -496,19 +636,79 @@ def restore_snapshot(
                                     "A recovery component container was substituted."
                                 )
                             allocated += os.fstat(fd).st_blocks * 512
+                            if metadata_policy is not None:
+                                nodes.append(MetadataNode.directory((component,), fd))
                     for component, name, tree in trees:
                         with (
                             _directory(component, root) as fd,
                             _directory(name, fd) as archive_fd,
                         ):
                             allocated += tree.validate(archive_fd, guard)
-                    for component, name, tree in trees:
-                        with (
-                            _directory(component, root) as fd,
-                            _directory(name, fd) as archive_fd,
+                    if metadata_policy is None:
+                        for component, name, tree in trees:
+                            with (
+                                _directory(component, root) as fd,
+                                _directory(name, fd) as archive_fd,
+                            ):
+                                tree.finish_directories(archive_fd, guard)
+                                os.fsync(fd)
+                    else:
+                        summary = MetadataSummary()
+                        current_owner = os.geteuid(), os.getegid()
+                        for component, name, tree in trees:
+                            for path, kind, (
+                                device,
+                                inode,
+                            ), source, data_version in tree.metadata_entries():
+                                guard()
+                                if source is not None:
+                                    summary.add(
+                                        source,
+                                        plan_entry(
+                                            source, kind, metadata_policy, current_owner
+                                        ),
+                                    )
+                                nodes.append(
+                                    MetadataNode(
+                                        (component, name, *path),
+                                        kind,
+                                        device,
+                                        inode,
+                                        source,
+                                        data_version,
+                                    )
+                                )
+                        headroom = job._remaining_staging_bytes()
+                        if metadata_worker is not None:
+                            worker = session.enter_context(metadata_worker.session())
+                            metadata_receipt = worker.prepare(
+                                job.staging_name,
+                                plan.signed_index_sha256,
+                                tuple(nodes),
+                                metadata_policy,
+                                guard,
+                            )
+                        else:
+                            metadata_receipt = apply_local(
+                                root, tuple(nodes), metadata_policy, guard
+                            )
+                        if (
+                            headroom is not None
+                            and metadata_receipt.allocated_bytes - allocated > headroom
                         ):
-                            tree.finish_directories(archive_fd, guard)
-                            os.fsync(fd)
+                            raise ResourceLimitExceeded(
+                                "Restored metadata exceeds the configured staging limit."
+                            )
+                        allocated = metadata_receipt.allocated_bytes
+                        plan = replace(
+                            plan,
+                            metadata_preview=MetadataPreview(
+                                metadata_policy.ownership.value,
+                                metadata_policy.requires_worker,
+                                summary,
+                                metadata_receipt.capabilities,
+                            ),
+                        )
                     with _open_directory(job.path) as current:
                         if not os.path.samestat(
                             os.fstat(root), os.fstat(current)
@@ -521,13 +721,15 @@ def restore_snapshot(
                     guard()
 
                 meter.report(TransferState.VERIFIED)
-                job.publish(ready)
+                with ExitStack() as session:
+                    job.publish(ready)
     return RecoveryResult(
         plan,
         tuple(archive.destination for archive in plan.archives),
         tuple(sorted({warning for _, _, tree in trees for warning in tree.warnings})),
         meter.processed,
         allocated,
+        metadata_receipt,
     )
 
 
@@ -814,6 +1016,7 @@ def _prepare(
         issues,
         tuple(warnings),
         previews,
+        _integrity(envelope.index).sha256,
     )
     return plan, archives, check_location
 

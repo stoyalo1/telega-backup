@@ -300,20 +300,26 @@ class StorageJob:
 
     def _check(self, incoming: int) -> None:
         check_space(self._directory, incoming, minimum=self.policy.minimum_free_bytes)
+        remaining = self._remaining_staging_bytes()
+        if remaining is not None and remaining < incoming:
+            raise StorageLimitExceeded(
+                f"The maximum staging usage would be exceeded (remaining {remaining}, requested {incoming} bytes)."
+            )
+
+    def _remaining_staging_bytes(self) -> int | None:
+        """Measure managed headroom while the caller holds the registry lock."""
         limit = self.policy.maximum_staging_bytes
-        if limit is not None:
-            used = _allocated(os.fstat(self._root)) + _allocated(
-                os.stat(_OWNER, dir_fd=self._root, follow_symlinks=False)
-            )
-            used += sum(
-                _job_usage(self._root, name)
-                for name in os.listdir(self._root)
-                if name != _OWNER
-            )
-            if used + incoming > limit:
-                raise StorageLimitExceeded(
-                    f"The maximum staging usage would be exceeded (managed {used}, limit {limit}, requested {incoming} bytes)."
-                )
+        if limit is None:
+            return None
+        used = _allocated(os.fstat(self._root)) + _allocated(
+            os.stat(_OWNER, dir_fd=self._root, follow_symlinks=False)
+        )
+        used += sum(
+            _job_usage(self._root, name)
+            for name in os.listdir(self._root)
+            if name != _OWNER
+        )
+        return limit - used
 
     def write(self, stream: BinaryIO, data: bytes | memoryview) -> None:
         if not data:
@@ -491,7 +497,9 @@ def _store_marker(fd: int, name: str, marker: bytes) -> None:
     os.fsync(fd)
 
 
-def _has_marker(fd: int, name: str, expected: bytes) -> bool:
+def _has_marker(
+    fd: int, name: str, expected: bytes, *, owner: int | None = None
+) -> bool:
     try:
         with os.fdopen(
             os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb"
@@ -499,7 +507,7 @@ def _has_marker(fd: int, name: str, expected: bytes) -> bool:
             state = os.fstat(stream.fileno())
             return (
                 stat.S_ISREG(state.st_mode)
-                and state.st_uid == os.geteuid()
+                and state.st_uid == (os.geteuid() if owner is None else owner)
                 and state.st_nlink == 1
                 and stat.S_IMODE(state.st_mode) == 0o600
                 and _mount_id(fd) == _mount_id(stream.fileno())
@@ -527,9 +535,9 @@ def _owned_job(root: int, name: str) -> Iterator[tuple[int, StagingLayout]]:
         yield job, _job_layout(root, job)
 
 
-def _job_layout(root: int, job: int) -> StagingLayout:
+def _job_layout(root: int, job: int, *, owner: int | None = None) -> StagingLayout:
     for layout in StagingLayout:
-        if _has_marker(job, _JOB, _marker(root, job, layout)):
+        if _has_marker(job, _JOB, _marker(root, job, layout), owner=owner):
             return layout
     raise ArchiveError("The staging job ownership marker changed or is unknown.")
 
@@ -574,6 +582,7 @@ def _walk(
     *,
     delete: bool = False,
     hardlinks: set[tuple[int, int]] | None = None,
+    cleanup_links: dict[tuple[int, int], list[int]] | None = None,
 ) -> int:
     """Inspect only the known job layout and never follow a link or mount."""
     used = 0
@@ -591,12 +600,31 @@ def _walk(
                 and state.st_nlink > 1
             ):
                 identity = (state.st_dev, state.st_ino)
+                if cleanup_links is not None:
+                    counts = cleanup_links.setdefault(identity, [state.st_nlink, 0])
+                    if counts[0] != state.st_nlink:
+                        raise ArchiveError("A staging hard-link count changed.")
+                    counts[1] += 1
                 if identity not in hardlinks:
                     used += state.st_blocks * 512
                     hardlinks.add(identity)
             else:
                 used += state.st_blocks * 512 if extracted else _allocated(state)
             if is_dir:
+                if (
+                    cleanup_links is not None
+                    and extracted
+                    and state.st_mode & 0o700 != 0o700
+                ):
+                    # An O_PATH descriptor pins this owned, same-mount directory.
+                    # Restore traversal only inside the marked, locked job.
+                    if not os.path.samestat(
+                        os.fstat(node), os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    ):
+                        raise ArchiveError(
+                            "A staging directory was substituted before cleanup."
+                        )
+                    os.chmod(_fd_path(node), 0o700)
                 with _directory(name, fd) as child:
                     if (
                         not os.path.samestat(os.fstat(child), state)
@@ -612,6 +640,7 @@ def _walk(
                         layout,
                         delete=delete,
                         hardlinks=hardlinks,
+                        cleanup_links=cleanup_links,
                     )
             # Retain the marker if a restrictive extracted directory prevents cleanup.
             if delete and not (
@@ -643,10 +672,14 @@ def _node(
             or stat.S_ISDIR(state.st_mode)
             or (extracted and stat.S_ISLNK(state.st_mode))
         )
+        restricted_mode = 0o077
+        if extracted:
+            restricted_mode = 0o6000 if stat.S_ISDIR(state.st_mode) else 0o7000
         if (
             not allowed
             or state.st_uid != os.geteuid()
-            or state.st_mode & (0o7000 if extracted else 0o077)
+            or (stat.S_ISLNK(state.st_mode) and state.st_nlink != 1)
+            or state.st_mode & restricted_mode
             or _mount_id(node) != mount
         ):
             raise ArchiveError(
@@ -664,7 +697,13 @@ def _delete_job(root: int, job: int, name: str) -> None:
         raise ArchiveError("The staging job was substituted.")
     layout = _job_layout(root, job)
     mount = _mount_id(root)
-    _walk(job, mount, 0, layout)
+    if layout is StagingLayout.EXTRACTION:
+        links: dict[tuple[int, int], list[int]] = {}
+        _walk(job, mount, 0, layout, cleanup_links=links)
+        if any(expected != seen for expected, seen in links.values()):
+            raise ArchiveError("The cleanup tree contains a hard link outside the job.")
+    else:
+        _walk(job, mount, 0, layout)
     _walk(job, mount, 0, layout, delete=True)
     if layout is StagingLayout.EXTRACTION:
         os.unlink(_JOB, dir_fd=job)

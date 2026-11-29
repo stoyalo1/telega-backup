@@ -121,7 +121,13 @@ The project owner on GitHub is `Stoyalo1`.
 
 - The recovery API browses fully authenticated version 1 archives and previews file and recursive directory selections. Restore validates every member of the selected archives and publishes a new destination only after the complete streams verify. [Selective recovery design](docs/architecture.md#browsing-and-selective-recovery)
 - The 257 targeted tests passed on Python 3.12.16. In the offline AMD64 test, browsing and recovering a 32 KiB file each read about 96.06 MiB of ciphertext across nine parts. Recovery used 68 KiB of peak allocated staging.
-- Ready for project manager review. Hosted CI for this milestone follows publication.
+- Published at `5dd4372`. Hosted CI passed on the published commit. [Hosted CI](https://github.com/stoyalo1/telega-backup/actions/runs/46209800143)
+
+## M03-003
+
+- Recovery supports current, exact and remapped numeric ownership, POSIX ACLs and explicitly authorized Linux privilege metadata. The worker is scoped to one authenticated recovery job and verifies metadata before publication. [Metadata restoration](docs/architecture.md#metadata-restoration)
+- Owned restrictive directories can be cleaned by descriptor. Unverifiable jobs remain private for review.
+- The 144 targeted tests passed on Python 3.12.16. An offline AMD64 test independently confirmed foreign and remapped owners, ACLs, xattrs, mode bits and file capabilities. The worker refused a required SELinux label on the test host. Active-policy relabeling and ARM64 validation remain open.
 
 ## Remaining verification tasks
 

@@ -428,13 +428,13 @@ def test_selective_recovery_destination_and_failure_semantics(
             assert _manager().inspect(tmp_path).abandoned_jobs == 0
 
 
-def test_failed_publication_preserves_marker_for_restrictive_extracted_directory(
+def test_failed_publication_cleans_owned_restrictive_extracted_directory(
     capture, tmp_path, monkeypatch
 ):
     buffer = BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
         restricted = tarfile.TarInfo("restricted")
-        restricted.type, restricted.mode = tarfile.DIRTYPE, 0o500
+        restricted.type, restricted.mode = tarfile.DIRTYPE, 0
         archive.addfile(restricted)
         child = tarfile.TarInfo("restricted/child")
         child.size = 1
@@ -461,11 +461,5 @@ def test_failed_publication_preserves_marker_for_restrictive_extracted_directory
                 **_options(capture, storage=manager),
             )
     assert output.read_bytes() == b"preserve"
-    if os.geteuid() != 0:
-        (job,) = tuple((scratch / ".telega-staging").glob("job-*"))
-        assert (job / ".job").is_file()
-        assert manager.inspect(tmp_path, cleanup=True).refused_jobs == 1
-        # Make only the disposable fixture accessible so test cleanup can finish.
-        (restricted_path,) = tuple((job / "payload").glob("*/*/restricted"))
-        restricted_path.chmod(0o700)
-        assert manager.inspect(tmp_path, cleanup=True).removed_jobs == 1
+    report = manager.inspect(tmp_path, cleanup=True)
+    assert report.abandoned_jobs == report.refused_jobs == report.unknown_entries == 0

@@ -58,6 +58,8 @@ For safe extraction, run `uv run --locked pytest tests/integration/test_safe_rec
 
 For browsing and file selection, include `tests/integration/test_selective_recovery.py`. Exercise late authentication failure and malicious unselected entries after selected data has reached staging. Measure archive body bytes and allocated staging while restoring a small file from a larger dense archive. Include archive parts read, selected logical size, and whether the provider needs separate cache space. [Selective recovery design](docs/architecture.md#browsing-and-selective-recovery)
 
+Run `uv run --locked pytest tests/integration/test_metadata_recovery.py tests/integration/test_selective_recovery.py` for ownership, ACL, xattr and cleanup changes. POSIX ACL checks use the CI-provisioned `getfacl` and `setfacl`. Validate foreign ownership and privileged readback offline in separate AMD64 application and worker containers, using synthetic volumes and the minimum capabilities from the approved policy. Include denied policy, unavailable features and failed publication. [Worker boundary](docs/architecture.md#metadata-restoration)
+
 ## Environment reporting
 
 For Python tests, record the runtime used. Claim compatibility only for environments and architectures where checks ran.

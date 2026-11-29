@@ -13,6 +13,7 @@ from typing import BinaryIO
 
 from .archive import _check_cancelled
 from .errors import ArchiveError, StorageLimitExceeded
+from .filesystem_metadata import ACCESS_ACL, DEFAULT_ACL, SELINUX, ArchivedMetadata
 from .storage import MAX_EXTRACTION_DEPTH, StorageJob, _directory, _fd_path, _mount_id
 from .storage_provider import CancellationCheck
 
@@ -201,13 +202,6 @@ def _sparse_map(
     return tuple(ranges)
 
 
-@dataclass(frozen=True, slots=True)
-class _Attributes:
-    mode: int
-    mtime_ns: int
-    xattrs: tuple[tuple[bytes, bytes], ...]
-
-
 class ArchiveEntryKind(StrEnum):
     FILE = "file"
     DIRECTORY = "directory"
@@ -252,7 +246,7 @@ class ArchiveEntry:
 class _TarMember:
     entry: ArchiveEntry
     path: tuple[str, ...]
-    attrs: _Attributes
+    attrs: ArchivedMetadata
     ranges: tuple[tuple[int, int], ...]
     record_bytes: int
 
@@ -261,9 +255,10 @@ class _TarMember:
 class _Entry:
     inode: tuple[int, int]
     kind: bytes
-    directory_metadata: _Attributes | None = None
+    metadata: ArchivedMetadata | None = None
     children: int = 0
     aliases: int = 1
+    data_version: tuple[int, int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -271,12 +266,13 @@ class ExtractionBudget:
     remaining: int = _MAX_METADATA_BYTES
 
     def add(
-        self, path: tuple[str, ...], attrs: _Attributes, link: str | None = None
+        self, path: tuple[str, ...], attrs: ArchivedMetadata, link: str | None = None
     ) -> None:
         self.remaining -= 4 * len(link or "")
         self.remaining -= 768 + sum(96 + 4 * len(part) for part in path)
         self.remaining -= sum(
-            160 + len(key) + len(value) for key, value in attrs.xattrs
+            160 + len(key) + len(value)
+            for key, value in (*attrs.xattrs, *attrs.acl_text)
         )
         if self.remaining < 0:
             raise StorageLimitExceeded("The extraction metadata budget was exceeded.")
@@ -284,7 +280,7 @@ class ExtractionBudget:
 
 def _attributes(
     member: tarfile.TarInfo, pax: dict[bytes, bytes], warnings: set[str]
-) -> _Attributes:
+) -> ArchivedMetadata:
     if not 0 <= member.mode <= 0o7777:
         raise ArchiveError("A TAR member has an invalid permission mode.")
     uid = _number(pax[b"uid"]) if b"uid" in pax else member.uid
@@ -293,18 +289,45 @@ def _attributes(
         warnings.add("Foreign ownership was mapped to the recovery account.")
     if member.mode & 0o7000:
         warnings.add("Privileged mode bits were skipped.")
-    xattrs = []
+    xattrs: dict[bytes, bytes] = {}
+    acls = []
+    unsupported = 0
     for name, value in pax.items():
-        if name.startswith(b"SCHILY.xattr.user."):
+        if name.startswith(b"SCHILY.xattr."):
             key = name.removeprefix(b"SCHILY.xattr.")
-            if not 5 < len(key) <= 255 or len(value) > 65536:
-                raise ArchiveError(
-                    "A user extended attribute exceeds its permitted size."
+            if key in xattrs and xattrs[key].removesuffix(b"\0") != value.removesuffix(
+                b"\0"
+            ):
+                raise ArchiveError("Conflicting archived extended attributes.")
+            xattrs[key] = value
+            if not key.startswith(b"user."):
+                warnings.add(
+                    "Non-user extended attributes were skipped by the default policy."
                 )
-            xattrs.append((key, value))
+        elif name in (b"SCHILY.acl.access", b"SCHILY.acl.default"):
+            acls.append(
+                (ACCESS_ACL if name.endswith(b".access") else DEFAULT_ACL, value)
+            )
+            warnings.add("Archived ACLs were skipped by the default policy.")
+        elif name == b"RHT.security.selinux":
+            if SELINUX in xattrs and xattrs[SELINUX].removesuffix(
+                b"\0"
+            ) != value.removesuffix(b"\0"):
+                raise ArchiveError("Conflicting archived SELinux labels.")
+            xattrs[SELINUX] = value
+            warnings.add("An archived SELinux label was skipped by the default policy.")
         elif name not in _PAX_FIELDS and name not in _SPARSE_KEYS:
+            unsupported += 1
             warnings.add("Unsupported PAX metadata was skipped.")
-    return _Attributes(member.mode & 0o777, _mtime(member, pax), tuple(xattrs))
+    return ArchivedMetadata(
+        uid,
+        gid,
+        member.mode,
+        _mtime(member, pax),
+        tuple(xattrs.items()),
+        tuple(acls),
+        unsupported,
+    )
 
 
 def _parse_member(
@@ -349,7 +372,7 @@ def _parse_member(
                 "A TAR parent must be an earlier directory in this archive."
             )
     attrs = _attributes(header, pax, warnings)
-    mode, mtime = attrs.mode, attrs.mtime_ns
+    mode, mtime = attrs.mode & 0o777, attrs.mtime_ns
     link = None
     ranges: tuple[tuple[int, int], ...] = ()
     logical = 0
@@ -451,9 +474,12 @@ def _private_subdirectory(parent: int, name: str) -> None:
 class ExtractionTree:
     """Validate entries as they are written and check staged inode identities at commit."""
 
-    def __init__(self, root: int, budget: ExtractionBudget) -> None:
+    def __init__(
+        self, root: int, budget: ExtractionBudget, *, defer_metadata: bool = False
+    ) -> None:
         self._mount = _mount_id(root)
         self._budget = budget
+        self._defer_metadata = defer_metadata
         self._entries: dict[tuple[str, ...], _Entry] = {
             (): _Entry(_inode(os.fstat(root)), tarfile.DIRTYPE)
         }
@@ -480,7 +506,11 @@ class ExtractionTree:
                 self._member(member, stream, root, job, cancelled)
 
         _scan_tar(
-            blocks, self._budget, cancelled, consume=consume, warnings=self.warnings
+            blocks,
+            self._budget,
+            cancelled,
+            consume=consume,
+            warnings=None if self._defer_metadata else self.warnings,
         )
         if sequence is not None and next(sequence, None) is not None:
             raise ArchiveError(
@@ -497,7 +527,7 @@ class ExtractionTree:
     ) -> None:
         path, attrs, item = member.path, member.attrs, member.entry
         if not path:
-            self._entries[()].directory_metadata = attrs
+            self._entries[()].metadata = attrs
             return
         job.preflight()
         with self._at_directory(root, path[:-1]) as parent:
@@ -533,19 +563,20 @@ class ExtractionTree:
         job.preflight()
 
     def _symlink(
-        self, parent: int, name: str, target: str, attrs: _Attributes
+        self, parent: int, name: str, target: str, attrs: ArchivedMetadata
     ) -> _Entry:
         os.symlink(target, name, dir_fd=parent)
-        if attrs.xattrs:
+        if attrs.xattrs and not self._defer_metadata:
             self.warnings.add("Symbolic-link extended attributes were skipped.")
         inode = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         try:
-            entry = _Entry(_inode(os.fstat(inode)), tarfile.SYMTYPE)
+            entry = _Entry(_inode(os.fstat(inode)), tarfile.SYMTYPE, attrs)
             self._check_entry(inode, entry)
             if os.readlink("", dir_fd=inode) != target:
                 raise ArchiveError("A staged symbolic link was substituted.")
             # The procfs magic link points to the held symlink inode itself.
-            os.utime(_fd_path(inode), ns=(attrs.mtime_ns, attrs.mtime_ns))
+            if not self._defer_metadata:
+                os.utime(_fd_path(inode), ns=(attrs.mtime_ns, attrs.mtime_ns))
         finally:
             os.close(inode)
         return entry
@@ -557,7 +588,7 @@ class ExtractionTree:
         stream: _TarInput,
         ranges: tuple[tuple[int, int], ...],
         logical_size: int,
-        attrs: _Attributes,
+        attrs: ArchivedMetadata,
         job: StorageJob,
         cancelled: CancellationCheck | None,
     ) -> _Entry:
@@ -568,8 +599,19 @@ class ExtractionTree:
                 target.seek(offset)
                 self._copy(stream, target, length, job, cancelled)
             target.truncate(logical_size)
-            self._apply(fd, attrs)
-            return _Entry(_inode(os.fstat(fd)), tarfile.REGTYPE)
+            if self._defer_metadata:
+                os.fsync(fd)
+            else:
+                self._apply(fd, attrs)
+            state = os.fstat(fd)
+            return _Entry(
+                _inode(state),
+                tarfile.REGTYPE,
+                attrs if self._defer_metadata else None,
+                data_version=(state.st_size, state.st_mtime_ns, state.st_ctime_ns)
+                if self._defer_metadata
+                else None,
+            )
 
     @staticmethod
     def _copy(
@@ -600,19 +642,32 @@ class ExtractionTree:
                 # Link the verified inode, even if the source pathname changes concurrently.
                 os.link(_fd_path(inode), name, dst_dir_fd=parent, follow_symlinks=True)
                 entry.aliases += 1
+                if entry.data_version is not None:
+                    state = os.fstat(inode)
+                    if entry.data_version[:2] != (state.st_size, state.st_mtime_ns):
+                        raise ArchiveError(
+                            "An extracted file changed while its alias was created."
+                        )
+                    entry.data_version = (
+                        state.st_size,
+                        state.st_mtime_ns,
+                        state.st_ctime_ns,
+                    )
             finally:
                 os.close(inode)
         return entry
 
-    def _apply(self, fd: int, attrs: _Attributes) -> None:
+    def _apply(self, fd: int, attrs: ArchivedMetadata) -> None:
         self._set_xattrs(fd, attrs)
         self._set_mode_and_time(fd, attrs)
 
-    def _set_xattrs(self, fd: int, attrs: _Attributes) -> None:
+    def _set_xattrs(self, fd: int, attrs: ArchivedMetadata) -> None:
         if os.fstat(fd).st_gid != os.getegid():
             os.fchown(fd, -1, os.getegid())
         _clear_acl(fd)
         for name, value in attrs.xattrs:
+            if not name.startswith(b"user."):
+                continue
             try:
                 os.setxattr(fd, name, value)
             except OSError as error:
@@ -623,9 +678,9 @@ class ExtractionTree:
                 )
 
     @staticmethod
-    def _set_mode_and_time(fd: int, attrs: _Attributes) -> None:
+    def _set_mode_and_time(fd: int, attrs: ArchivedMetadata) -> None:
         os.utime(fd, ns=(attrs.mtime_ns, attrs.mtime_ns))
-        os.fchmod(fd, attrs.mode)
+        os.fchmod(fd, attrs.mode & 0o777)
         os.fsync(fd)
 
     def _check_entry(self, descriptor: int, expected: _Entry) -> os.stat_result:
@@ -641,6 +696,15 @@ class ExtractionTree:
             or stat.S_IFMT(state.st_mode) != expected_type[expected.kind]
             or state.st_uid != os.geteuid()
             or (expected.kind != tarfile.DIRTYPE and state.st_nlink != expected.aliases)
+            or (
+                expected.data_version is not None
+                and expected.data_version
+                != (
+                    state.st_size,
+                    state.st_mtime_ns,
+                    state.st_ctime_ns,
+                )
+            )
         ):
             raise ArchiveError(
                 "An extracted entry was substituted or crossed a mount boundary."
@@ -701,8 +765,8 @@ class ExtractionTree:
             entry = self._entries[path]
             if entry.kind == tarfile.DIRTYPE:
                 with self._at_directory(root, path) as node:
-                    if entry.directory_metadata is not None:
-                        self._set_mode_and_time(node, entry.directory_metadata)
+                    if entry.metadata is not None:
+                        self._set_mode_and_time(node, entry.metadata)
                     else:
                         os.fsync(node)
 
@@ -712,7 +776,35 @@ class ExtractionTree:
         # Extended attributes can allocate blocks. Check caps while the tree is accessible.
         for path, entry in self._entries.items():
             _check_cancelled(cancelled)
-            if entry.directory_metadata is not None and entry.directory_metadata.xattrs:
+            if (
+                entry.kind == tarfile.DIRTYPE
+                and entry.metadata is not None
+                and entry.metadata.xattrs
+            ):
                 with self._at_directory(root, path) as descriptor:
-                    self._set_xattrs(descriptor, entry.directory_metadata)
+                    self._set_xattrs(descriptor, entry.metadata)
                 job.preflight()
+
+    def metadata_entries(
+        self,
+    ) -> Iterator[
+        tuple[
+            tuple[str, ...],
+            str,
+            tuple[int, int],
+            ArchivedMetadata | None,
+            tuple[int, int, int] | None,
+        ]
+    ]:
+        """Describe staged inode identities without duplicating hard-link operations."""
+        seen: set[tuple[int, int]] = set()
+        for path, entry in self._entries.items():
+            metadata = entry.metadata if entry.inode not in seen else None
+            seen.add(entry.inode)
+            yield (
+                path,
+                _KINDS[entry.kind].value,
+                entry.inode,
+                metadata,
+                entry.data_version,
+            )
